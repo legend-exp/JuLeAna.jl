@@ -61,7 +61,8 @@
                         processors, reprocess = nothing, processor_log_level = nothing, processor_plot_level = nothing,
                         analysis_runs_only = true, runmode = :local,
                         runmode_settings = (; local_n = 2, local_julia_settings = String[], slurm_flags = ["--nodes=1"],
-                                            slurm_julia_settings = String[]), check_dependencies = true, nworkers = 2, allocations = [],
+                                            slurm_julia_settings = String[]), check_dependencies = true, pipeline = "full",
+                        pipelines = ["full"], nworkers = 2, allocations = [],
                         idle_deadline = t0 + Second(900)))
 
         done_key, run_key, wait_key, part_key = (p2, runs2[1], :process_dsp_cal), (p2, runs2[1], :process_energy_calibration_cal),

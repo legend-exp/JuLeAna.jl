@@ -187,6 +187,9 @@ Fields:
 - `item_timeout_minimum_minutes::Float64`: the shortest such item timeout, in minutes.
 - `processors::Dict{Symbol,ProcessorSpec}`: run-level processors.
 - `p_processors::Dict{Symbol,ProcessorSpec}`: partition-level processors.
+- `pipeline::Symbol`: the pipeline whose processors the interface offers; `:full` offers all
+  (see [`JuLeAna.pipeline_processors`](@ref)).
+- `pipelines::Dict{Symbol,Vector{Symbol}}`: named subsets of the processors.
 
 Besides the positional constructor and the config-file constructors documented below,
 `ProcessingConfig(; processors, p_processors, runmode=:local, ...)` builds a config from
@@ -196,8 +199,8 @@ of `nothing`, all `Bool` fields `false`, `max_parallel_steps = 0`, `local_n = 1`
 `slurm_worker_memory = :shared`, `log_level = Logging.Info`, `processor_log_level = nothing`, `processor_plot_level = nothing`,
 `plot_formats = [:png]`, `idle_timeout_minutes = 20`, `worker_restart_delay_seconds = 30`,
 `worker_heartbeat_timeout_minutes = 5`, `item_time_estimate = :median`, `item_time_minimum_items = 100`,
-`item_timeout_factor = 2` and
-`item_timeout_minimum_minutes = 5`. Every
+`item_timeout_factor = 2`,
+`item_timeout_minimum_minutes = 5`, `pipeline = :full` and no `pipelines`. Every
 constructor throws an `ArgumentError` when `runmode` is not `:local` or `:slurm`,
 `slurm_worker_memory` is not `:shared` or `:fixed`,
 `processor_plot_level` is not `nothing`, `:info` or `:debug`, `plot_formats` is empty, repeats
@@ -206,7 +209,9 @@ an entry or holds anything but `:png` and `:jls`, `local_n < 1`, `max_parallel_s
 `item_time_minimum_items < 1`, `item_timeout_factor` is not positive and finite, `item_timeout_minimum_minutes` is negative or not finite,
 both `only_runs` and `only_partitions` are set, a table key differs from
 its spec's name or level, a name appears in both tables, a dependency names an unknown
-processor, or the dependencies form a cycle (see [`processor_graph`](@ref)).
+processor, the dependencies form a cycle (see [`processor_graph`](@ref)), `pipelines` defines
+`full` or a pipeline that lists no or an unknown processor, `pipeline` is neither `:full` nor
+a key of `pipelines`, or an enabled processor is not in `pipeline`.
 
 See [`run_steps`](@ref), [`partition_steps`](@ref) and [`check_processor_kwargs`](@ref).
 """
@@ -239,19 +244,22 @@ struct ProcessingConfig
     item_timeout_minimum_minutes::Float64
     processors::Dict{Symbol,ProcessorSpec}
     p_processors::Dict{Symbol,ProcessorSpec}
+    pipeline::Symbol
+    pipelines::Dict{Symbol,Vector{Symbol}}
 
     function ProcessingConfig(runmode, submit_jobs, local_n, local_julia_settings, slurm_flags, slurm_julia_settings, slurm_worker_memory,
                               env_variables, periods, runs, analysis_runs_only, only_partitions, only_runs, max_parallel_steps, log_path,
                               log_level, processor_log_level, processor_plot_level, plot_formats, idle_timeout_minutes,
                               worker_restart_delay_seconds, worker_heartbeat_timeout_minutes, item_time_estimate,
-                              item_time_minimum_items, item_timeout_factor, item_timeout_minimum_minutes, processors, p_processors)
+                              item_time_minimum_items, item_timeout_factor, item_timeout_minimum_minutes, processors, p_processors,
+                              pipeline, pipelines)
         cfg = new(runmode, submit_jobs, local_n, local_julia_settings, slurm_flags, slurm_julia_settings, slurm_worker_memory,
                   env_variables,
                   periods, runs, analysis_runs_only, only_partitions, only_runs, max_parallel_steps, log_path, log_level,
                   processor_log_level,
                   processor_plot_level, plot_formats, idle_timeout_minutes, worker_restart_delay_seconds, worker_heartbeat_timeout_minutes,
                   item_time_estimate, item_time_minimum_items, item_timeout_factor, item_timeout_minimum_minutes, processors,
-                  p_processors)
+                  p_processors, pipeline, pipelines)
         cfg.runmode in (:local, :slurm) ||
             throw(ArgumentError("processing_config: runmode must be \"local\" or \"slurm\", got $(repr(cfg.runmode))"))
         cfg.slurm_worker_memory in (:shared, :fixed) ||
@@ -306,6 +314,18 @@ struct ProcessingConfig
         end
         # dependencies that form a cycle would make processing wait forever
         processor_graph(cfg)
+        haskey(cfg.pipelines, :full) &&
+            throw(ArgumentError("processing_config: key `pipelines.full` is reserved for the pipeline of all processors"))
+        for (name, listed) in cfg.pipelines
+            isempty(listed) && throw(ArgumentError("processing_config: key `pipelines.$name` lists no processor"))
+            unknown = filter(n -> !haskey(cfg.processors, n) && !haskey(cfg.p_processors, n), listed)
+            isempty(unknown) ||
+                throw(ArgumentError("processing_config: key `pipelines.$name` names unknown processors: $(join(unknown, ", "))"))
+        end
+        members = pipeline_processors(cfg)
+        outside = sort!([s.name for specs in (cfg.processors, cfg.p_processors) for s in values(specs) if s.enabled && !(s.name in members)])
+        isempty(outside) ||
+            throw(ArgumentError("processing_config: processors enabled but not in pipeline `$(cfg.pipeline)`: $(join(outside, ", "))"))
         return cfg
     end
 end
@@ -317,12 +337,26 @@ function ProcessingConfig(; processors, p_processors, runmode = :local, submit_j
                           log_path = "", log_level = Logging.Info, processor_log_level = nothing, processor_plot_level = nothing,
                           plot_formats = [:png], idle_timeout_minutes = 20, worker_restart_delay_seconds = 30,
                           worker_heartbeat_timeout_minutes = 5, item_time_estimate = :median, item_time_minimum_items = 100,
-                          item_timeout_factor = 2, item_timeout_minimum_minutes = 5)
+                          item_timeout_factor = 2, item_timeout_minimum_minutes = 5, pipeline = :full,
+                          pipelines = Dict{Symbol,Vector{Symbol}}())
     return ProcessingConfig(runmode, submit_jobs, local_n, local_julia_settings, slurm_flags, slurm_julia_settings, slurm_worker_memory,
                             env_variables, periods, runs, analysis_runs_only, only_partitions, only_runs, max_parallel_steps, log_path,
                             log_level, processor_log_level, processor_plot_level, plot_formats, idle_timeout_minutes,
                             worker_restart_delay_seconds, worker_heartbeat_timeout_minutes, item_time_estimate, item_time_minimum_items,
-                            item_timeout_factor, item_timeout_minimum_minutes, processors, p_processors)
+                            item_timeout_factor, item_timeout_minimum_minutes, processors, p_processors, pipeline, pipelines)
+end
+
+"""
+    JuLeAna.pipeline_processors(cfg::ProcessingConfig, name::Symbol = cfg.pipeline)
+
+Return the names of the processors of the pipeline `name` of `cfg`: all processors for `:full`,
+else the list `pipelines.<name>` of the config. Throws an `ArgumentError` for any other name.
+"""
+function pipeline_processors(cfg::ProcessingConfig, name::Symbol = cfg.pipeline)
+    name === :full && return vcat(collect(keys(cfg.processors)), collect(keys(cfg.p_processors)))
+    haskey(cfg.pipelines, name) ||
+        throw(ArgumentError("unknown pipeline `$name`, expected full or one of `pipelines`: $(join(sort!(collect(keys(cfg.pipelines))), ", "))"))
+    return cfg.pipelines[name]
 end
 
 # Recursively convert nested dictionaries to `Dict{Symbol,Any}`.
@@ -507,7 +541,9 @@ The config must contain exactly these keys; a missing or unknown key throws an
   and `item_timeout_minimum_minutes` (a number, default 5)
 - `processing`: `periods` and `runs` (each `"all"` or a list), `analysis_runs_only`,
   `only_partitions`, `only_runs` (all `Bool`), and optionally `order` (`"rank"`, the
-  default, or `"dependencies"`) and `max_parallel_steps` (an `Int`, default 0: no limit)
+  default, or `"dependencies"`), `max_parallel_steps` (an `Int`, default 0: no limit) and
+  `pipeline` (`"full"`, the default, or a name in `pipelines`)
+- optionally `pipelines`: a table of pipeline name to the list of its processor names
 - `processors`, `p_processors`: tables of processor name to
   `{enabled::Bool, category ("cal" or "phy"), rank::Int, kwargs, dependencies,
   log_level ("debug", "info", "warn" or "error"), plot_level ("info" or "debug")}`, and optionally `error_plots::Bool`,
@@ -573,7 +609,7 @@ function ProcessingConfig(dict::AbstractDict; runmode::Union{Nothing,AbstractStr
                           only_runs::Union{Nothing,Bool} = nothing, ignore_config::Bool = false, reprocess::Bool = false,
                           log_path::AbstractString = "")
     d = _symbolkeys(dict)
-    _check_keys(d, (:config, :processing, :processors, :p_processors), "")
+    _check_keys(d, (:config, :processing, :processors, :p_processors), ""; optional = (:pipelines,))
     config = _typed(d, :config, AbstractDict, "")
     _check_keys(config, (:runmode, :submit_jobs, :runmode_settings, :env_variables, :log_level), "config.";
                 optional = (:idle_timeout_minutes, :processor_log_level, :processor_plot_level, :plot_formats,
@@ -588,7 +624,7 @@ function ProcessingConfig(dict::AbstractDict; runmode::Union{Nothing,AbstractStr
     _check_keys(slurm_settings, (:flags, :julia_settings), "config.runmode_settings.slurm."; optional = (:worker_memory,))
     processing = _typed(d, :processing, AbstractDict, "")
     _check_keys(processing, (:periods, :runs, :analysis_runs_only, :only_partitions, :only_runs), "processing.";
-                optional = (:order, :max_parallel_steps))
+                optional = (:order, :max_parallel_steps, :pipeline))
     order = haskey(processing, :order) ? _typed(processing, :order, AbstractString, "processing.") : "rank"
     order in ("rank", "dependencies") ||
         throw(ArgumentError("processing_config: key `processing.order` must be \"rank\" or \"dependencies\", got $(repr(order))"))
@@ -627,6 +663,11 @@ function ProcessingConfig(dict::AbstractDict; runmode::Union{Nothing,AbstractStr
         @warn "processing_config: the processors of a level run in rank order; set `processing.order` to \"dependencies\" and list the order in the `dependencies` of each processor"
         processors, p_processors = rank_order_dependencies(processors), rank_order_dependencies(p_processors)
     end
+    pipelines = Dict{Symbol,Vector{Symbol}}()
+    if haskey(d, :pipelines)
+        table = _typed(d, :pipelines, AbstractDict, "")
+        foreach(name -> pipelines[name] = Symbol.(_strings(table, name, "pipelines.")), keys(table))
+    end
 
     return ProcessingConfig(sel_runmode, sel_submit_jobs, n, _strings(local_settings, :julia_settings, "config.runmode_settings.local."),
                             _strings(slurm_settings, :flags, "config.runmode_settings.slurm."),
@@ -649,7 +690,9 @@ function ProcessingConfig(dict::AbstractDict; runmode::Union{Nothing,AbstractStr
                             haskey(config, :item_time_minimum_items) ? _typed(config, :item_time_minimum_items, Int, "config.") : 100,
                             haskey(config, :item_timeout_factor) ? _typed(config, :item_timeout_factor, Real, "config.") : 2,
                             haskey(config, :item_timeout_minimum_minutes) ? _typed(config, :item_timeout_minimum_minutes, Real, "config.") :
-                            5, processors, p_processors)
+                            5, processors, p_processors,
+                            Symbol(haskey(processing, :pipeline) ? _typed(processing, :pipeline, AbstractString, "processing.") : "full"),
+                            pipelines)
 end
 
 function ProcessingConfig(filename::AbstractString; kwargs...)

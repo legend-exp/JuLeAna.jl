@@ -498,6 +498,24 @@ press!(m, keys...) = foreach(k -> Tachikoma.update!(m, KeyEvent(k)), keys)
             @test only(sent) == SelectDataset(:valid)
             empty!(sent)
 
+            # the pipeline line opens the picker of the pipelines without waiting for the names
+            @test find_text(render_setup_page(m), "Pipeline: full (no others in config)") !== nothing
+            key!(:down)
+            @test page.source == 4
+            key!(:enter)
+            @test page.picker.kind === :pipeline && page.picker.items == ["full"] && page.picker.cursor == 1
+            key!(:enter)
+            @test isnothing(page.picker) && isempty(sent)
+            m.snap = merge(m.snap, (; pipelines = ["auto", "full"]))
+            @test find_text(render_setup_page(m), "no others in config") === nothing
+            key!(:enter)
+            @test page.picker.cursor == 2
+            key!(:up)
+            key!(:enter)
+            @test only(sent) == SelectPipeline(:auto)
+            empty!(sent)
+            key!(:up)
+
             # the pickers open only once the names are read; an error shows in the pane
             page.choices = nothing
             key!(:enter)
@@ -522,6 +540,9 @@ press!(m, keys...) = foreach(k -> Tachikoma.update!(m, KeyEvent(k)), keys)
             @test click(area.x + 2, area.y + 2)
             @test page.source == 3 && page.picker.kind === :dataset
             @test click(1, 1) && !isnothing(page.picker)
+            key!(:escape)
+            @test click(area.x + 2, area.y + 3)
+            @test page.source == 4 && page.picker.kind === :pipeline
             key!(:escape)
             @test isempty(sent)
         end

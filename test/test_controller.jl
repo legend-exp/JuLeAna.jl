@@ -509,6 +509,29 @@ waituntil(cond; timeout = 60) = timedwait(cond, timeout; pollint = 0.05) === :ok
         @test !haskey(readlprops(written).config, :processor_plot_level)
     end
 
+    @testset "pipelines" begin
+        energy, dsp, aoe = :process_energy_calibration_cal, :process_dsp_cal, :p_process_aoe_cut_cal
+        chain = ProcessingConfig(; processors = Dict(energy => spec(energy, :run, 1), dsp => spec(dsp, :run, 2; dependencies = [energy])),
+                                 p_processors = Dict(aoe => spec(aoe, :partition, 1; dependencies = [dsp])),
+                                 pipelines = Dict(:short => [energy, aoe]))
+        ctrl = DataflowController(new_session(chain); processors, record_software = false, record_metadata = false)
+        snap = snapshot(ctrl)
+        @test snap.pipeline == "full" && snap.pipelines == ["short", "full"] && length(snap.processors) == 3
+        dispatch!(ctrl, SelectPipeline(:short))
+        snap = snapshot(ctrl)
+        # the processors of the pipeline wait for each other through the processors outside it,
+        # and selected steps outside it are deselected
+        @test snap.pipeline == "short"
+        @test [(p.name, p.dependencies) for p in snap.processors] == [(energy, Symbol[]), (aoe, [energy])]
+        @test snap.run_steps == [energy] && snap.partition_steps == [aoe]
+        @test_throws "not in pipeline `short`: process_dsp_cal" dispatch!(ctrl, SelectSteps([energy, dsp], Symbol[]))
+        @test_throws "unknown pipeline `nope`" dispatch!(ctrl, SelectPipeline(:nope))
+        @test snapshot(ctrl).pipeline == "short"
+        written = joinpath(mktempdir(), "processing_config.yaml")
+        dispatch!(ctrl, WriteConfig(written))
+        @test readlprops(written).processing.pipeline == "short"
+    end
+
     @testset "worker commands" begin
         production = mktempdir()
         withenv("LEGEND_DATA_CONFIG" => joinpath(production, "config.json")) do

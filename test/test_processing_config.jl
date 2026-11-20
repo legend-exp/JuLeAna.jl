@@ -239,6 +239,31 @@ const STUB_PROCESSORS = Dict{Symbol,Any}(:process_a => process_a, :p_process_b =
         @test_throws "`processing.max_parallel_steps` must be a $Int" ProcessingConfig(edited(d -> d["processing"]["max_parallel_steps"] = "4"))
     end
 
+    @testset "pipelines" begin
+        edited(f) = (d = deepcopy(base); f(d); d)
+        @test shipped.pipeline === :full && issetequal(keys(shipped.pipelines), [:default, :auto])
+        @test JuLeAna.pipeline_processors(shipped, :default) == shipped.pipelines[:default]
+        @test issetequal(JuLeAna.pipeline_processors(shipped, :full), [keys(shipped.processors)..., keys(shipped.p_processors)...])
+        @test_throws "unknown pipeline `nope`, expected full or one of `pipelines`: auto, default" JuLeAna.pipeline_processors(shipped,
+                                                                                                                               :nope)
+        # a config without pipelines offers all processors
+        plain = ProcessingConfig(edited(d -> (delete!(d, "pipelines"); delete!(d["processing"], "pipeline"))))
+        @test plain.pipeline === :full && isempty(plain.pipelines)
+        @test ProcessingConfig(edited(d -> d["processing"]["pipeline"] = "auto")).pipeline === :auto
+
+        @test_throws "names unknown processors: process_missing" ProcessingConfig(edited(d -> push!(d["pipelines"]["auto"],
+                                                                                                    "process_missing")))
+        @test_throws "`pipelines.auto` lists no processor" ProcessingConfig(edited(d -> d["pipelines"]["auto"] = String[]))
+        @test_throws "`pipelines.full` is reserved" ProcessingConfig(edited(d -> d["pipelines"]["full"] = ["process_dsp_cal"]))
+        @test_throws "unknown pipeline `nope`" ProcessingConfig(edited(d -> d["processing"]["pipeline"] = "nope"))
+        @test_throws "`pipelines.auto` must be a AbstractVector" ProcessingConfig(edited(d -> d["pipelines"]["auto"] = "process_dsp_cal"))
+        @test_throws "`pipelines.auto` must be a list of strings" ProcessingConfig(edited(d -> d["pipelines"]["auto"] = [1]))
+        @test_throws "processors enabled but not in pipeline `auto`: p_process_energy_cal" ProcessingConfig(edited() do d
+                                                                                                                d["processing"]["pipeline"] = "auto"
+                                                                                                                d["p_processors"]["p_process_energy_cal"]["enabled"] = true
+                                                                                                            end)
+    end
+
     @testset "constructors" begin
         samefields(a, b) = all(f -> getfield(a, f) == getfield(b, f), fieldnames(typeof(a)))
 
@@ -293,6 +318,8 @@ const STUB_PROCESSORS = Dict{Symbol,Any}(:process_a => process_a, :p_process_b =
         processor(entries...) = Dict{String,Any}("enabled" => true, "category" => "cal", "rank" => 1, "dependencies" => Any[],
                                                  "log_level" => "info", "plot_level" => "info", "kwargs" => Dict{String,Any}(entries...))
         d = deepcopy(base)
+        delete!(d, "pipelines")
+        delete!(d["processing"], "pipeline")
         d["processors"] = Dict{String,Any}("process_a" => processor("reprocess" => true, "timeout" => 1))
         d["p_processors"] = Dict{String,Any}("p_process_b" => processor("anything" => 1))
         @test isnothing(check_processor_kwargs(ProcessingConfig(d); processors = STUB_PROCESSORS))

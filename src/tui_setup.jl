@@ -10,7 +10,7 @@ const SETUP_OPTIONS = ((:reprocess, "Reprocess", (nothing, true, false)),
 """
     SetupPicker(kind::Symbol, items::Vector{String}, cursor::Integer)
 
-Open list of names on the Setup page: `kind` is `:production` or `:dataset`, `cursor` the
+Open list of names on the Setup page: `kind` is `:production`, `:dataset` or `:pipeline`, `cursor` the
 index of the chosen item in `items`, and `top` the index of the first item shown at the last render.
 """
 mutable struct SetupPicker
@@ -27,15 +27,15 @@ SetupPicker(kind, items, cursor) = SetupPicker(kind, items, cursor, 1)
 
 State of the Setup page of the terminal user interface: a [`JuLeAna.Checklist`](@ref)
 of periods with their runs, one of the run-level and one of the partition-level
-processors, the options pane, the pane with the production root, the data production and
-the dataset, and the
+processors, the options pane, the pane with the production root, the data production,
+the dataset and the pipeline, and the
 runinfo of the period or run under the cursor of the periods. The checklists are built from the controller
 snapshots by [`JuLeAna.sync_setup!`](@ref); keys are handled by
 [`JuLeAna.setup_key!`](@ref).
 
 `focus` is the focused pane: 1 periods, 2 run processors, 3 partition processors,
 4 options, 5 production pane, where `source` is the chosen line (1 root, 2 production,
-3 dataset). `editor` is the open [`JuLeAna.KwargsEditor`](@ref) or [`JuLeAna.RunmodeEditor`](@ref), `confirm` is `:write`
+3 dataset, 4 pipeline). `editor` is the open [`JuLeAna.KwargsEditor`](@ref) or [`JuLeAna.RunmodeEditor`](@ref), `confirm` is `:write`
 while writing the config waits for confirmation, and `picker` is the open
 [`JuLeAna.SetupPicker`](@ref). `root` is the folder the productions are listed under, or
 `nothing` for the parent folder of the current data production (see
@@ -171,16 +171,16 @@ An open kwargs or run mode editor gets every key (see [`JuLeAna.kwargs_key!`](@r
 [`JuLeAna.runmode_key!`](@ref)); while writing
 the config waits for confirmation, `y` sends [`WriteConfig`](@ref) for the config folder
 of the data production and any other key cancels. An open picker gets every key: Up and
-Down move the cursor, Enter sends [`SelectProduction`](@ref) or [`SelectDataset`](@ref) for the chosen
+Down move the cursor, Enter sends [`SelectProduction`](@ref), [`SelectDataset`](@ref) or [`SelectPipeline`](@ref) for the chosen
 name unless it is the current one, and Escape closes the picker. While the production root is edited
 every key goes to its text (see [`JuLeAna.root_key!`](@ref)). Otherwise the focused checklist gets the key
 first; a change of its selection sends `SelectRuns` or `SelectSteps`. Then: Tab and Shift-Tab move between the panes; in a processor pane
 `c` and `p` select the `cal` and `phy` processors of the pane, `d` adds the steps
 the selected steps wait for and `e` opens the kwargs editor for the processor under the
 cursor; in the options pane Up and Down choose a row, Space or
-Enter cycles its value and `e` on the Run mode row opens the editor of the settings of the run modes; in the production pane Up and Down choose the root, the production or the
-dataset, Space or Enter edits the root in place or opens the picker of the production or dataset
-once the names are read; `s` starts processing, `x` stops it after the running items, `X`
+Enter cycles its value and `e` on the Run mode row opens the editor of the settings of the run modes; in the production pane Up and Down choose the root, the production, the
+dataset or the pipeline, Space or Enter edits the root in place, opens the picker of the production or dataset
+once the names are read, or the picker of the pipelines; `s` starts processing, `x` stops it after the running items, `X`
 stops it without waiting for them, `r` reloads the config, `g` rebuilds the
 dependency graph, `W` starts a worker allocation with [`AddWorkers`](@ref) and `w` asks to write
 the current settings to `config/processing_config.yaml` of the data production. `N` sets
@@ -246,7 +246,7 @@ function setup_key!(page::SetupPage, evt::Tachikoma.KeyEvent, snap, send)
     elseif page.focus == 4 && (key == :enter || (key == :char && char == ' ')) && !isnothing(snap)
         cycle_option(page, snap, send)
     elseif page.focus == 5 && key in (:up, :down)
-        page.source = clamp(page.source + (key == :up ? -1 : 1), 1, 3)
+        page.source = clamp(page.source + (key == :up ? -1 : 1), 1, 4)
     elseif page.focus == 5 && (key == :enter || (key == :char && char == ' '))
         open_line!(page, snap)
     elseif key == :char && char == 's'
@@ -321,7 +321,7 @@ function setup_mouse!(page::SetupPage, evt::Tachikoma.MouseEvent, snap, send)
     end
     if evt.button == Tachikoma.mouse_left && evt.action == Tachikoma.mouse_press && Base.contains(page.production_area, evt.x, evt.y)
         focus!(length(panes) + 2)
-        page.source = clamp(evt.y - page.production_area.y + 1, 1, 3)
+        page.source = clamp(evt.y - page.production_area.y + 1, 1, 4)
         open_line!(page, snap)
         return true
     end
@@ -329,11 +329,16 @@ function setup_mouse!(page::SetupPage, evt::Tachikoma.MouseEvent, snap, send)
 end
 
 # Start editing the root (`page.source == 1`), or open the picker of the production
-# (`page.source == 2`) or the dataset once the names are read, with the cursor on the
-# current name.
+# (`page.source == 2`) or the dataset once the names are read, or of the pipeline, with the
+# cursor on the current name.
 function open_line!(page::SetupPage, snap)
     if page.source == 1
         page.root_edit, page.root_hint = production_root(page), ("", false)
+        return nothing
+    end
+    if page.source == 4
+        (isnothing(snap) || isempty(snap.pipelines)) && return nothing
+        page.picker = SetupPicker(:pipeline, snap.pipelines, something(findfirst(==(snap.pipeline), snap.pipelines), 1))
         return nothing
     end
     page.choices isa NamedTuple || return nothing
@@ -418,7 +423,7 @@ function picker_key!(page::SetupPage, evt::Tachikoma.KeyEvent, snap, send)
 end
 
 # Close the picker of `page` and send the command for the item under its cursor, unless
-# that is the current production or dataset.
+# that is the current production, dataset or pipeline.
 function picker_choose!(page::SetupPage, snap, send)
     picker = page.picker
     page.picker = nothing
@@ -427,6 +432,8 @@ function picker_choose!(page::SetupPage, snap, send)
         current = current_production()
         folder = abspath(joinpath(production_root(page), name))
         folder == (isnothing(current) ? "" : joinpath(last(current), first(current))) || send(SelectProduction(folder))
+    elseif picker.kind === :pipeline
+        name == snap.pipeline || send(SelectPipeline(Symbol(name)))
     else
         name == dataset_name(snap) || send(SelectDataset(Symbol(name)))
     end
@@ -587,24 +594,27 @@ function choices_sync!(m)
     return nothing
 end
 
-# Lines of the production pane: the root, the data production and the dataset, the hint or
-# error of the root, and the read error of the choices if there is one.
+# Lines of the production pane: the root, the data production, the dataset and the pipeline
+# (with a note if the config defines no pipeline besides `full`), the hint or error of the
+# root, and the read error of the choices if there is one.
 function production_lines(page::SetupPage, snap)
     text, dim = Tachikoma.tstyle(:text), Tachikoma.tstyle(:text_dim)
     production = current_production()
-    names = (isnothing(production) ? "not set" : first(production), dataset_name(snap))
+    names = (isnothing(production) ? "not set" : first(production), dataset_name(snap), isnothing(snap) ? "full" : snap.pipeline)
     lines = Vector{Tuple{String,Tachikoma.Style}}[]
     editing = !isnothing(page.root_edit)
     root = editing ? page.root_edit : production_root(page)
     # the end of a long path stays visible, with room for the label and the cursor
     room = page.production_area.width - 8
     names = (editing && 0 < room < textwidth(root) ? "…" * last(root, room - 1) : root, names...)
-    for (i, (label, name)) in enumerate(zip(("Root: ", "Production: ", "Dataset: "), names))
+    for (i, (label, name)) in enumerate(zip(("Root: ", "Production: ", "Dataset: ", "Pipeline: "), names))
         chosen = page.focus == 5 && i == page.source
         push!(lines,
               [(label, chosen ? Tachikoma.tstyle(:accent, bold = true) : text), (name, Tachikoma.tstyle(:text_bright, bold = chosen)),
                (i == 1 && editing ? "█" : "", Tachikoma.tstyle(:accent))])
     end
+    # older configs lack the key `pipelines`, so the picker would offer only `full`
+    isnothing(snap) || snap.pipelines != ["full"] || push!(lines[4], (" (no others in config)", dim))
     hint, failed = page.root_hint
     isempty(hint) || push!(lines, [(hint, failed ? Tachikoma.tstyle(:error) : dim)])
     page.choices isa AbstractString && push!(lines, [(page.choices, Tachikoma.tstyle(:error))])
@@ -615,7 +625,7 @@ end
 function render_picker(page::SetupPage, area::Tachikoma.Rect, buf::Tachikoma.Buffer)
     picker = page.picker
     text = Tachikoma.tstyle(:text)
-    title = picker.kind === :production ? "Data production" : "Dataset"
+    title = picker.kind === :production ? "Data production" : picker.kind === :pipeline ? "Pipeline" : "Dataset"
     width = min(area.width, max(40, maximum(textwidth, picker.items; init = 0) + 6))
     box = Tachikoma.center(area, width, min(area.height, length(picker.items) + 4))
     for y in box.y:Tachikoma.bottom(box), x in box.x:Tachikoma.right(box)
@@ -642,9 +652,9 @@ end
 Draw the Setup page into `area`: periods and runs on the left, the run and partition
 processors in the middle, and on the right the options with a summary of what a start
 would process and the largest logo that fits below it (centered at the bottom of the
-pane), the data production and dataset, and the runinfo of the period or run under the
+pane), the data production, dataset and pipeline, and the runinfo of the period or run under the
 cursor of the periods (see [`JuLeAna.dataset_lines`](@ref)); the production pane shows
-[`JuLeAna.production_root`](@ref), the data production and the dataset. The open picker is drawn over the page.
+[`JuLeAna.production_root`](@ref), the data production, the dataset and the pipeline. The open picker is drawn over the page.
 """
 function render_setup(page::SetupPage, snap, area::Tachikoma.Rect, buf::Tachikoma.Buffer)
     columns = Tachikoma.Layout(Tachikoma.Horizontal, [Tachikoma.Percent(28), Tachikoma.Percent(42), Tachikoma.Fill()])

@@ -15,8 +15,8 @@ file is loaded into a [`ProcessingConfig`](@ref); all keys of the `config` and
 `processing` sections are required except `idle_timeout_minutes`, `worker_restart_delay_seconds`,
 `worker_heartbeat_timeout_minutes`, `item_time_estimate`, `item_time_minimum_items`, `item_timeout_factor`,
 `item_timeout_minimum_minutes`,
-`processor_log_level`, `processor_plot_level`, `plot_formats` and
-`runmode_settings.slurm.worker_memory`, and a missing or
+`processor_log_level`, `processor_plot_level`, `plot_formats`,
+`runmode_settings.slurm.worker_memory` and `pipeline`, the `pipelines` section is optional, and a missing or
 unknown key stops the dataflow with an error that names the key.
 
 ## `config`
@@ -118,8 +118,10 @@ of the dataset. The other keys are flags:
 2. **`only_runs`**: run only the run-level processors.
 3. **`only_partitions`**: run only the partition-level processors.
 
-Two keys are optional:
+Three keys are optional:
 
+- **`pipeline`**: the pipeline whose processors the interface offers, `"full"` (the
+  default: all processors) or a name in `pipelines`. Every enabled processor must be in it.
 - **`order`**: `"dependencies"` or `"rank"` (the default). With `"dependencies"` the
   `dependencies` of the processors alone decide the order, and processors that do not
   depend on each other run at the same time. With `"rank"` the processors of each level
@@ -131,6 +133,27 @@ Two keys are optional:
   default, sets no limit. The steps share the workers either way: a free worker goes to
   the waiting item of the step with the longest chain of selected steps after it, then
   with the most selected steps after it, then by rank.
+
+## `pipelines`
+
+Named subsets of the processors, each a list of processor names of either level:
+
+```yaml
+pipelines:
+  auto:
+    - process_daq_energy_calibration_cal
+    - process_peak_split_cal
+    ...
+```
+
+The Setup page of the interface offers only the processors of the chosen pipeline, and the
+Graph page shows only these, each connected to the nearest processors of the pipeline it
+waits for. Processors outside the pipeline are not run, and those between two processors of
+the pipeline pass on their dependencies as unselected processors do. `full` is the pipeline
+of all processors and cannot be defined here.
+
+The config of a data production is a copy of the shipped one; a copy made before
+`pipelines` existed offers only `full` until the section is added to it.
 
 ## `processors` and `p_processors`
 

@@ -141,7 +141,7 @@ the background of the terminal unchanged.
    the settings of both run modes, see below), start processing (`s`), stop it (`x` after the
    running items, `X` at once), reload the config (`r`), write the settings to the
    config file (`w`), and create a new data production (`N`). The Production pane shows the
-   production root, the data production and the dataset. The root is the folder the
+   production root, the data production, the dataset and the pipeline. The root is the folder the
    productions are listed under, by default the parent folder of the current production.
    `Enter` or a click on the `Root` line edits it in place: type the path, `Tab` completes it
    (several candidates are listed below the lines), `Enter` sets it (it must be an existing
@@ -151,7 +151,11 @@ the background of the terminal unchanged.
    `config.yaml`, shown as paths relative to the root; hidden folders and symbolic links
    are skipped, and a production is not searched for further productions) or of the datasets (`default` and the names in the metadata
    `datasets/runlists`). Choosing one cancels the worker allocations and reloads the
-   session; it is possible while no processing runs. The Dataset pane below shows the runinfo of the
+   session; it is possible while no processing runs. The `Pipeline` line opens the list of the
+   pipelines of the config (see `pipelines` in [Configuration](configuration.md); a config without
+   them offers only `full`, which the line notes): the processor
+   panes and the Graph page then show only the processors of the chosen pipeline, selected
+   steps outside it are deselected, and `w` writes the choice to the config. The Dataset pane below shows the runinfo of the
    period or run under the cursor of the periods.
 
    `e` on the Run mode row of the Options pane opens the editor of the run mode settings,
