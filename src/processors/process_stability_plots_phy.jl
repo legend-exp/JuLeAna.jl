@@ -8,11 +8,11 @@ For each processable detector, the following time-dependent quantities are plott
 baseline sigma, the `e_10410` energy estimator, the pulser rate, and the gain stability: the
 relative change of `e_10410` minus that of the pulser channel energy for pulser-triggered events
 that pass `is_single_pulse`, scaled to keV at `Qbb`: a 2D histogram of the single events with their
-window means on top. A detector with a window mean outside ±`max_deviation_fwhm` × FWHM at `Qbb`
-gets a warning that names the DAQ cycles. The pulser channel's own gain is plotted once per run,
-from its in-time pulser events. The gain plots mark the DAQ cycles of the run (dotted borders,
-cycle names as tick labels). Each plot is made and logged separately; a failing plot does not stop
-the others.
+mean per DAQ cycle on top. A detector with a cycle mean outside ±`max_deviation_fwhm` × FWHM at
+`Qbb` gets a warning that names the cycles; cycles with fewer than `n_ref ÷ 10` pulser events are
+not checked. The pulser channel's own gain is plotted once per run, from its in-time pulser
+events. The gain plots mark the DAQ cycles of the run (dotted borders, cycle names as tick
+labels). Each plot is made and logged separately; a failing plot does not stop the others.
 
 # Inputs
 - `dsp` tier (`DataTier(:jldsp)`) of the `phy` data of the run, per detector, fields `timestamp`,
@@ -22,7 +22,7 @@ the others.
   pulser channel `stability_plots.puls_detector`. This is not `pulser.puls_detector`, the
   channel used for pulser tagging.
 - `dataprod_config(l200).qc(filekey).stability_plots`: `n_ref` (number of events for the
-  reference value), `n_smooth` (smoothing window of `20 * n_smooth` seconds), `Qbb`,
+  reference value), `n_smooth` (window of the pulser rate, `20 * n_smooth` seconds), `Qbb`,
   `puls_detector` (the pulser channel, e.g. `PULS01ANA`) and `puls_e_type` (the `jlaux` field
   of the pulser energy, e.g. `e_10410`), `e_type` (the energy type of the FWHM) and
   `max_deviation_fwhm` (the warning threshold as a fraction of the FWHM at `Qbb`).
@@ -85,14 +85,23 @@ function process_stability_plots_phy(processing_config, l200::LegendData, period
         ax.xticklabelrotation = π / 4
         return ax.xlabel = "DAQ cycle"
     end
-    # Gain plot: 2D histogram of the single events (`events`, ΔE in keV) behind their window means `gain`.
-    function plot_gain(events, gain, label, title; threshold = NaN)
-        p = LegendMakie.lplot(gain; figsize = (1000, 450), color = :cyan, label, uncertainty_style = :none, ylabel = "ΔE (keV)",
-                              ylims = (-12, 12), title)
+    # Windows per DAQ cycle, each from the cycle start to its last event, so that a data gap after a cycle stays empty.
+    function cycle_edges(time)
+        cycle = searchsortedlast.(Ref(cycle_starts), time)
+        return sort(unique(vcat(cycle_starts, time[searchsortedlast.(Ref(cycle), unique(cycle))] .+ Millisecond(1))))
+    end
+    # Gain plot: 2D histogram of the single events (`events`, ΔE in keV) in the windows `edges`, behind their means `gain`
+    # (markers joined by a line that breaks where no event comes for more than 10 minutes).
+    function plot_gain(events, gain, edges, label, title; threshold = NaN)
+        gaps = findall(diff(events.time) .> Dates.Minute(10))
+        gap_times = events.time[gaps] .+ (events.time[gaps .+ 1] .- events.time[gaps]) .÷ 2
+        order = sortperm(vcat(gain.time, gap_times))
+        gain = TimeEvolution(vcat(gain.time, gap_times)[order],
+                             vcat(gain.values, fill(oftype(first(gain.values), NaN), length(gaps)))[order])
+        p = LegendMakie.lplot(gain; figsize = (1000, 450), plot = Makie.scatterlines!, markersize = 6, color = :cyan, label,
+                              uncertainty_style = :none, ylabel = "ΔE (keV)", ylims = (-12, 12), title)
         ax = Makie.content(p[1, 1])
-        # The time bins are the windows of `smooth`.
-        window = Millisecond(round(Int, ustrip(u"ms", smooth_window)))
-        time_edges = Makie.convert_dim_value.(Ref(ax), 1, collect(first(events.time):window:(last(events.time) + window)))
+        time_edges = Makie.convert_dim_value.(Ref(ax), 1, edges)
         e_edges = -12:0.5:12
         hist = fit(Histogram, (Makie.convert_dim_value.(Ref(ax), 1, events.time), events.values), (time_edges, e_edges))
         hm = Makie.heatmap!(ax.scene, time_edges, e_edges, replace(float.(hist.weights), 0 => NaN); colormap = Makie.Reverse(:magma),
@@ -223,24 +232,31 @@ function process_stability_plots_phy(processing_config, l200::LegendData, period
             det_rel = relative(TimeEvolution(t_gain, e10410[mask_gain]), n_ref)
             puls_rel = relative(TimeEvolution(t_gain, puls_e[mask_gain]), n_ref)
             events = TimeEvolution(t_gain, (det_rel.values .- puls_rel.values) .* (Qbb / 100))
-            gain = smooth(events, smooth_window)
+            edges = cycle_edges(events.time)
+            gain = smooth(events, edges)
+            n_events = smooth(events, edges, length).values
             ecal_det = get(ecal_pars, Symbol(det), PropDict())
             max_deviation = haskey(ecal_det, e_type) ? max_deviation_fwhm * mvalue(ustrip(u"keV", ecal_det[e_type].fwhm.qbb)) : NaN
 
             run_plot(:stability_gain_stability) do
-                return plot_gain(events, gain, "E_10410 − pulser", get_plottitle(filekey, det, "Gain Stability"); threshold = max_deviation)
+                return plot_gain(events, gain, edges, "E_10410 − pulser", get_plottitle(filekey, det, "Gain Stability");
+                                 threshold = max_deviation)
             end
 
-            unstable = findall(v -> abs(mvalue(v)) > max_deviation, gain.values)
-            cycles = unique(cycle_names[max.(searchsortedlast.(Ref(cycle_starts), gain.time[unstable]), 1)])
+            # A cycle mean of a few events scatters too much to be checked against the threshold.
+            checked = n_events .>= n_ref ÷ 10
+            unstable = findall(checked .&& abs.(mvalue.(gain.values)) .> max_deviation)
+            cycle_name(i) = cycle_names[searchsortedlast(cycle_starts, gain.time[i])]
             status, message = if isnan(max_deviation)
                 ProcessStatus(1), "Not checked: no FWHM at Qbb of $e_type"
             elseif isempty(unstable)
                 ProcessStatus(1), ""
             else
                 process_warning,
-                "Gain deviation beyond ±$(round(max_deviation; digits = 2)) keV in $(length(unstable)) windows, cycles $(join(cycles, ", "))"
+                "Gain deviation beyond ±$(round(max_deviation; digits = 2)) keV in cycles $(join(cycle_name.(unstable), ", "))"
             end
+            all(checked) || (message *= "$(isempty(message) ? "" : "; ")Not checked, fewer than $(n_ref ÷ 10) pulser events: cycles " *
+                                        join(cycle_name.(findall(.!checked)), ", "))
             status == process_warning && @warn "$det ($ch): $message"
             log_info_dict[:stability_gain_check] = log_nt((det, detector_status(chinfo_det.usability),
                                                            detector_status(chinfo_det.psd_usability), status, :stability_gain_check,
@@ -266,7 +282,8 @@ function process_stability_plots_phy(processing_config, l200::LegendData, period
             count(mask) > n_ref || throw(ArgumentError("only $(count(mask)) in-time pulser events, need more than $n_ref"))
             rel = relative(TimeEvolution(puls.timestamp[mask], puls_e[mask]), n_ref)
             events = TimeEvolution(rel.time, rel.values .* (Qbb / 100))
-            p = plot_gain(events, smooth(events, smooth_window), "Pulser", get_plottitle(filekey, det_puls, "Pulser Gain Stability"))
+            edges = cycle_edges(events.time)
+            p = plot_gain(events, smooth(events, edges), edges, "Pulser", get_plottitle(filekey, det_puls, "Pulser Gain Stability"))
             save_plot(p, l200, filekey, det_puls, :stability_pulser_gain)
         end
         ProcessStatus(1), ""
