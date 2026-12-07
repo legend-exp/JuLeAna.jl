@@ -13,6 +13,7 @@ plot does not stop the others.
 - `dsp` tier (`DataTier(:jldsp)`) of the `phy` data of all runs of each detector's partition,
   fields `timestamp`, `blmean`, `blsigma` and `e_10410`; events with non-finite values are
   dropped.
+- `jlqcs` tier field `is_single_pulse` of the detector, over the same runs.
 - `jlaux` tier fields `aux_trig` and the pulser energy (`stability_plots.puls_e_type`) of the
   pulser channel `stability_plots.puls_detector`, over the same runs. This is not
   `pulser.puls_detector`, the channel used for pulser tagging.
@@ -25,7 +26,7 @@ plot does not stop the others.
 - Plots per detector and partition: `stability_time_vs_bl`, `stability_time_vs_blsigma`,
   `stability_time_vs_e10410`, `stability_e10410_hist`. If pulser-triggered events exist:
   `stability_time_vs_e10410_trig` and `stability_pulser_rate`. If more than `n_ref` finite
-  pulser-triggered events exist: `stability_gain_stability`. Only `stability_pulser_rate` and
+  pulser-triggered events pass `is_single_pulse`: `stability_gain_stability`. Only `stability_pulser_rate` and
   `stability_gain_stability` are saved below the debug plot level.
 - Partition report `stability_plots_phy`.
 
@@ -109,13 +110,19 @@ function p_process_stability_plots_phy(processing_config, l200::LegendData, peri
         end
         puls_energy = getproperty(puls, puls_e_type)
 
-        timestamp, time_s, bl_f, σbl, e10410, puls_e, aux_trig = @process_step "finite event filter" begin
+        qc = @process_step "QC data loader" begin
+            read_ldata((:is_single_pulse,), l200, DataTier(:jlqcs), :phy, partinfo_det, det).is_single_pulse
+        end
+
+        timestamp, time_s, bl_f, σbl, e10410, puls_e, aux_trig, single_pulse = @process_step "finite event filter" begin
             length(puls_energy) == length(data.timestamp) ||
                 throw(DimensionMismatch("pulser data of $det_puls ($(length(puls_energy)) events) does not match the data of $det ($(length(data.timestamp)) events) in partition $part"))
+            length(qc) == length(data.timestamp) ||
+                throw(DimensionMismatch("QC data of $det ($(length(qc)) events) does not match its DSP data ($(length(data.timestamp)) events) in partition $part"))
             finite_data = isfinite.(data.timestamp) .&& isfinite.(data.blmean) .&& isfinite.(data.blsigma) .&& isfinite.(data.e_10410)
             timestamp = data.timestamp[finite_data]
             (timestamp, ustrip.(timestamp), float.(data.blmean[finite_data]), float.(data.blsigma[finite_data]),
-             float.(data.e_10410[finite_data]), puls_energy[finite_data], puls.aux_trig[finite_data])
+             float.(data.e_10410[finite_data]), puls_energy[finite_data], puls.aux_trig[finite_data], qc[finite_data])
         end
 
         log_info_dict = Dict{Symbol,NamedTuple}()
@@ -184,7 +191,8 @@ function p_process_stability_plots_phy(processing_config, l200::LegendData, peri
             end
         end
 
-        mask_gain = isfinite.(puls_e) .&& mask_trig
+        # Pulser events with a second trigger in the trace read low in every channel and would pull the window means down.
+        mask_gain = isfinite.(puls_e) .&& mask_trig .&& single_pulse
         if count(mask_gain) > n_ref
             run_plot(:stability_gain_stability) do
                 pulser_gain = smooth(relative(TimeEvolution(timestamp[mask_gain], puls_e[mask_gain]), n_ref), smooth_window)

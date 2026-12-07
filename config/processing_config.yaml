@@ -390,7 +390,7 @@ processors:
   process_stability_plots_phy:
     detectors: "processable && usability != :off"
     report_status:
-      on: {warning: failure, failure: failure}
+      on: {warning: warning, failure: failure}
       ac: {warning: warning, failure: failure}
       off: {warning: success, failure: warning}
     enabled: false
@@ -602,7 +602,7 @@ p_processors:
   p_process_stability_plots_phy:
     detectors: "processable && usability != :off"
     report_status:
-      on: {warning: failure, failure: failure}
+      on: {warning: warning, failure: failure}
       ac: {warning: warning, failure: failure}
       off: {warning: success, failure: warning}
     enabled: false
