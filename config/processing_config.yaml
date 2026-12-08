@@ -402,7 +402,9 @@ processors:
       reprocess: false
       timeout: auto
     dependencies:
-      - process_evt_phy
+      - process_qcs_phy
+      - process_dsp_aux_phy
+      - process_energy_calibration_cal
 
 p_processors:
   p_process_decay_time_cal:
@@ -614,4 +616,9 @@ p_processors:
       reprocess: false
       timeout: auto
     dependencies:
-      - p_process_skm_phy
+      - process_qcs_phy
+      - process_dsp_aux_phy
+      - process_energy_calibration_cal
+      - process_aoe_calibration_cut_cal
+      - process_psd_efficiencies_cal
+      - p_process_psd_efficiencies_cal
