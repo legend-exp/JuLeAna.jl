@@ -1,6 +1,6 @@
 """
     p_process_stability_plots_phy(processing_config, l200::LegendData, period::DataPeriod;
-        reprocess::Bool=false, timeout::Real=0, only_first_period::Bool=true)
+        reprocess::Bool=false, timeout::Real=0, only_first_period::Bool=true, plot_groups=STABILITY_PLOT_GROUPS)
 
 Plot the stability of the HPGe detectors (`geds`) per partition from `phy` data, for all
 partitions that contain `period`.
@@ -8,6 +8,15 @@ partitions that contain `period`.
 The plots are the same as in `process_stability_plots_phy`, but the data of all runs of a
 detector's partition are shown together. Each plot is made and logged separately; a failing
 plot does not stop the others.
+
+Plot groups (keyword `plot_groups`, see [`STABILITY_PLOT_GROUPS`](@ref)):
+- `data_cleaning`: `stability_gain_stability` per detector and partition;
+- `partitioning`: `stability_fep_position`, `stability_psd_pull_Tl208DEP`, `stability_psd_pull_Tl208SEP`,
+  `stability_aoe_fast_shift`, `stability_aoe_slow_drift`, `stability_aoe_detector`, with their flags;
+- `overview`: `stability_fwhm_qbb` and the per-detector plots of the raw quantities (`stability_time_vs_*`,
+  `stability_e10410_hist`, `stability_pulser_rate`).
+The data of the partitions are read only for `data_cleaning` or `overview`, the cal run parameters only for
+`partitioning` or `overview`.
 
 Overview figures of the period from the calibration parameters of its analysis `cal` runs (detector × run, a black bar
 where a detector's cal partition changes, built once on their own axes):
@@ -61,13 +70,17 @@ No parameters are written.
 - `only_first_period`: if `true`, skip a detector whose partition starts in an earlier period
   than `period`; it is processed together with that earlier period. `run_processing` sets this
   to `true` when the previous period is also being processed.
+- `plot_groups`: the plot groups to make, with their flags (default: all).
 
 # Returns
 `true` if at least one detector was skipped because of `only_first_period`, otherwise `false`.
 """
 function p_process_stability_plots_phy(processing_config, l200::LegendData, period::DataPeriod; reprocess::Bool = false, timeout::Real = 0,
-                                       only_first_period::Bool = true)
-    @info "Process detector stability plots for partitions conatining period $period"
+                                       only_first_period::Bool = true, plot_groups::AbstractVector{Symbol} = STABILITY_PLOT_GROUPS)
+    @info "Process detector stability plots for partitions conatining period $period, plot groups $(join(plot_groups, ", "))"
+    issubset(plot_groups, STABILITY_PLOT_GROUPS) ||
+        throw(ArgumentError("plot_groups $plot_groups: only $(join(STABILITY_PLOT_GROUPS, ", ")) exist"))
+    data_cleaning, partitioning, overview = (g in plot_groups for g in (:data_cleaning, :partitioning, :overview))
 
     rinfo = runinfo(l200, period) |> filterby(@pf $phy.is_analysis_run)
     @info "Loaded run info with $(length(rinfo)) runs"
@@ -172,28 +185,28 @@ function p_process_stability_plots_phy(processing_config, l200::LegendData, peri
 
         heatmap_kwargs = (bins = 600, figsize = (900, 600), xlabel = "Time (s)", colormap = :viridis, colorbarlabel = "Counts")
 
-        @debug_plot begin
+        overview && @debug_plot begin
             run_plot(:stability_time_vs_bl) do
                 LegendMakie.lhist(time_s, bl_f; heatmap_kwargs..., ylabel = "Baseline (ADC)",
                                   title = get_plottitle(filekey_det, part, det, "Time vs Baseline"))
             end
         end
 
-        @debug_plot begin
+        overview && @debug_plot begin
             run_plot(:stability_time_vs_blsigma) do
                 LegendMakie.lhist(time_s, σbl; heatmap_kwargs..., ylabel = "Baseline σ (ADC)", ylims = (0.0, 1000.0),
                                   title = get_plottitle(filekey_det, part, det, "Time vs Baseline σ"))
             end
         end
 
-        @debug_plot begin
+        overview && @debug_plot begin
             run_plot(:stability_time_vs_e10410) do
                 LegendMakie.lhist(time_s, e10410; heatmap_kwargs..., ylabel = "E_10410 (ADC)", ylims = (0.0, 1e5),
                                   title = get_plottitle(filekey_det, part, det, "Time vs E_10410"))
             end
         end
 
-        @debug_plot begin
+        overview && @debug_plot begin
             run_plot(:stability_e10410_hist) do
                 LegendMakie.lhist(e10410; bins = 0:1000:6e5, figsize = (900, 400), xlabel = "E_10410 (ADC)", ylabel = "Counts",
                                   yscale = log10, title = get_plottitle(filekey_det, part, det, "E_10410 Distribution"))
@@ -202,13 +215,13 @@ function p_process_stability_plots_phy(processing_config, l200::LegendData, peri
 
         mask_trig = aux_trig .== true
         if any(mask_trig)
-            @debug_plot begin
+            overview && @debug_plot begin
                 run_plot(:stability_time_vs_e10410_trig) do
                     LegendMakie.lhist(time_s[mask_trig], e10410[mask_trig]; heatmap_kwargs..., ylabel = "E_10410 (ADC)",
                                       title = get_plottitle(filekey_det, part, det, "Time vs E_10410 (Pulser-Triggered)"))
                 end
             end
-            run_plot(:stability_pulser_rate) do
+            overview && run_plot(:stability_pulser_rate) do
                 return LegendMakie.lplot(rate(timestamp[mask_trig], smooth_window); figsize = (900, 400), ylabel = "Pulser rate (Hz)",
                                          title = get_plottitle(filekey_det, part, det, "Pulser Rate"))
             end
@@ -216,7 +229,7 @@ function p_process_stability_plots_phy(processing_config, l200::LegendData, peri
 
         # Pulser events with a second trigger in the trace read low in every channel and would pull the window means down.
         mask_gain = isfinite.(puls_e) .&& mask_trig .&& single_pulse
-        if count(mask_gain) > n_ref
+        if data_cleaning && count(mask_gain) > n_ref
             run_plot(:stability_gain_stability) do
                 pulser_gain = smooth(relative(TimeEvolution(timestamp[mask_gain], puls_e[mask_gain]), n_ref), smooth_window)
                 energy_gain = smooth(relative(TimeEvolution(timestamp[mask_gain], e10410[mask_gain]), n_ref), smooth_window)
@@ -230,7 +243,7 @@ function p_process_stability_plots_phy(processing_config, l200::LegendData, peri
                 Makie.axislegend(ax; position = :rt)
                 return p
             end
-        else
+        elseif data_cleaning
             @warn "Not enough pulser statistics for gain plot: $det in partition $part"
         end
 
@@ -238,8 +251,12 @@ function p_process_stability_plots_phy(processing_config, l200::LegendData, peri
     end
 
     # execute in parallel
-    result_stability = parallel(det_stability_plots, chinfo_unfolded, log_nt; timeout = timeout, retry = false,
-                                process_name = "$period-p_process_stability_plots_phy")
+    result_stability = if data_cleaning || overview
+        parallel(det_stability_plots, chinfo_unfolded, log_nt; timeout = timeout, retry = false,
+                 process_name = "$period-p_process_stability_plots_phy")
+    else
+        []
+    end
 
     @info "Finished stability plot generation"
 
@@ -262,8 +279,10 @@ function p_process_stability_plots_phy(processing_config, l200::LegendData, peri
     end
     cal_pars = try
         @process_step "cal run parameters" begin
-            isempty(rinfo_cal) && throw(ArgumentError("no analysis cal runs in $period"))
-            stability_cal_parameters(processing_config, l200, period, rinfo_cal, dataprod_config(l200).qc(filekey).stability_plots)
+            if partitioning || overview
+                isempty(rinfo_cal) && throw(ArgumentError("no analysis cal runs in $period"))
+                stability_cal_parameters(processing_config, l200, period, rinfo_cal, dataprod_config(l200).qc(filekey).stability_plots)
+            end
         end
     catch e
         e isa ProcessStepError || rethrow()
@@ -290,20 +309,20 @@ function p_process_stability_plots_phy(processing_config, l200::LegendData, peri
             js = filter(j -> isfinite(fep[i, j]), js)
             isempty(js) || (fep_rel[i, js] .= 100 .* (fep[i, js] ./ median(fep[i, js]) .- 1))
         end
-        flag!(fep_rel, :stability_fep_position, settings.max_fep_deviation_pct)
-        run_overview_plot(:stability_fep_position) do
+        partitioning && flag!(fep_rel, :stability_fep_position, settings.max_fep_deviation_pct)
+        partitioning && run_overview_plot(:stability_fep_position) do
             return plot_detector_heatmap(fep_rel, dets, strings; run_axis..., borders, colorrange = (-0.1, 0.1),
                                          colorbarlabel = "Tl-208 FEP position − median of the cal partition in the period (%)",
                                          title = title("FEP Position"))
         end
-        run_overview_plot(:stability_fwhm_qbb) do
+        overview && run_overview_plot(:stability_fwhm_qbb) do
             return plot_detector_heatmap(fwhm, dets, strings; run_axis..., borders, colorrange = (2.0, 4.0), colormap = :viridis,
                                          colorbarlabel = "FWHM at Qββ (keV)", title = title("FWHM at Qbb"))
         end
         for (peak, pull) in (("Tl208DEP", dep_pull), ("Tl208SEP", sep_pull))
             plot_name = Symbol("stability_psd_pull_$peak")
-            flag!(pull, plot_name, settings.max_psd_pull)
-            run_overview_plot(plot_name) do
+            partitioning && flag!(pull, plot_name, settings.max_psd_pull)
+            partitioning && run_overview_plot(plot_name) do
                 return plot_detector_heatmap(pull, dets, strings; run_axis..., borders, colorrange = (-3, 3),
                                              colorbarlabel = "$peak survival fraction, (run − partition) / σ run",
                                              title = title("PSD Survival Fraction $peak"))
@@ -324,14 +343,14 @@ function p_process_stability_plots_phy(processing_config, l200::LegendData, peri
             end
         end
         n_flags = length(flags)
-        flag!(slow, :stability_aoe_slow_drift, settings.max_aoe_drift)
+        partitioning && flag!(slow, :stability_aoe_slow_drift, settings.max_aoe_drift)
         aoe_flagged = Set(f.Detector for f in flags[(n_flags + 1):end])
-        run_overview_plot(:stability_aoe_fast_shift) do
+        partitioning && run_overview_plot(:stability_aoe_fast_shift) do
             return plot_detector_heatmap(fast, dets, strings; run_axis..., borders, colorrange = (0, 0.5), colormap = :viridis,
                                          colorbarlabel = "A/E |μ − μ previous run of the cal partition| / σ at Qββ ($(settings.aoe_type))",
                                          title = title("A/E Fast Shift"))
         end
-        run_overview_plot(:stability_aoe_slow_drift) do
+        partitioning && run_overview_plot(:stability_aoe_slow_drift) do
             return plot_detector_heatmap(slow, dets, strings; run_axis..., borders, colorrange = (-1, 1),
                                          colorbarlabel = "A/E (μ − μ first run of the cal partition) / ⟨σ⟩ at Qββ ($(settings.aoe_type))",
                                          title = title("A/E Slow Drift"))
@@ -356,7 +375,7 @@ function p_process_stability_plots_phy(processing_config, l200::LegendData, peri
             return fig
         end
         for i in 1:nd
-            any(isfinite, aoe_μ[i, :]) || continue
+            partitioning && any(isfinite, aoe_μ[i, :]) || continue
             if dets[i] in aoe_flagged
                 run_overview_plot(() -> plot_aoe_detector(i), :stability_aoe_detector, dets[i])
             else
@@ -368,13 +387,16 @@ function p_process_stability_plots_phy(processing_config, l200::LegendData, peri
     report = lreport()
     lreport!(report, "# Main Log")
     lreport!(report,
-             StructArray(var"Processor Status" = [master_status(processing_config, :p_process_stability_plots_phy, result_stability)]))
+             StructArray(var"Processor Status" = [master_status(processing_config, :p_process_stability_plots_phy, result_stability,
+                                                                [nothing => (; log = row) for row in overview_log])]))
     lreport!(report, "Date of processing: $(utc_timestamp())")
     lreport!(report, "Total Processing time: $(canonicalize(now() - start_time))")
     lreport!(report, "# Metadata")
     lreport!(report, create_metadatatbl(filekey))
-    lreport!(report, "# Results")
-    lreport!(report, create_logtbl(result_stability))
+    if !isempty(result_stability)
+        lreport!(report, "# Results")
+        lreport!(report, create_logtbl(result_stability))
+    end
     lreport!(report, "# Overview of the period")
     lreport!(report, StructArray(overview_log))
     lreport!(report, "# Flagged detector-runs")

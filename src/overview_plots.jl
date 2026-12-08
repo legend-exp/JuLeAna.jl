@@ -1,6 +1,16 @@
 # This file is a part of JuLeAna.jl, licensed under the MIT License (MIT).
 
 """
+    STABILITY_PLOT_GROUPS
+
+The plot groups of [`process_stability_plots_phy`](@ref) and [`p_process_stability_plots_phy`](@ref), selected by their
+keyword `plot_groups`: `:data_cleaning` (run-wise data quality: gain, baseline noise, QC acceptance, pulser),
+`:partitioning` (stability of the calibration over the runs of a partition: FEP position, PSD survival fractions, A/E)
+and `:overview` (general detector performance without a check: FWHM, the per-detector raw quantities).
+"""
+const STABILITY_PLOT_GROUPS = [:data_cleaning, :partitioning, :overview]
+
+"""
     plot_detector_heatmap(values::AbstractMatrix, detectors::AbstractVector, strings::AbstractVector; xticks,
                           xlabel::AbstractString, colorrange, colorbarlabel::AbstractString, title::AbstractString,
                           colormap = :RdBu, xseparators = Float64[], borders = nothing, xticklabelrotation = 0.0)

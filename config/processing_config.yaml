@@ -401,6 +401,7 @@ processors:
     kwargs:
       reprocess: false
       timeout: auto
+      plot_groups: [data_cleaning, partitioning, overview]
     dependencies:
       - process_qcs_phy
       - process_dsp_aux_phy
@@ -615,6 +616,7 @@ p_processors:
     kwargs:
       reprocess: false
       timeout: auto
+      plot_groups: [data_cleaning, partitioning, overview]
     dependencies:
       - process_qcs_phy
       - process_dsp_aux_phy
