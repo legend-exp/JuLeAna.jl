@@ -6,8 +6,8 @@ Plot the stability of the HPGe detectors (`geds`) over one run from `phy` data.
 
 Plot groups (keyword `plot_groups`, see [`STABILITY_PLOT_GROUPS`](@ref)):
 - `data_cleaning`: the gain check with `stability_gain_stability`, the QC acceptance check, the overview figures
-  `stability_gain_overview`, `stability_blsigma_overview`, `stability_blmean_overview`, `stability_qc_acceptance` and the
-  pulser-channel plots `stability_pulser_gain`, `stability_pulser_rate`;
+  `stability_gain_overview`, `stability_blsigma_overview`, `stability_qc_acceptance`, the pulser-channel plot
+  `stability_pulser_gain` and the pulser livetime;
 - `overview`: the per-detector plots of the raw quantities (`stability_time_vs_*`, `stability_e10410_hist`, the
   per-detector `stability_pulser_rate`), all at the debug plot level;
 - `partitioning`: none in this processor.
@@ -25,13 +25,13 @@ not checked. The pulser channel's own gain is plotted once per run, from its in-
 events. The gain plots mark the DAQ cycles of the run (dotted borders, cycle names as tick
 labels). Each plot is made and logged separately; a failing plot does not stop the others.
 
-Overview figures of all detectors (detector × DAQ cycle, built once after the per-detector step on their own axes): the
-gain (cycle means as above), the baseline σ relative to its run median, at the debug plot level also the baseline mean
-shift in units of the run median of the baseline σ; the QC acceptance per detector (pulser events passing
-`is_single_pulse`, forced triggers without pulser passing `is_empty_trace || is_single_pulse`); and the pulser rate of
-the pulser channel. Only detectors with usability `on` are flagged (warning): a gain deviation, or a QC acceptance below
-`min_qc_acceptance_pct`; detectors with usability `ac` are labelled `(ac)` in these figures. The per-detector gain plot
-is saved below the debug plot level only for a flagged detector.
+Overview figures of all detectors (built once after the per-detector step on their own axes): the gain (cycle means as
+above in units of the detector's threshold, detector × DAQ cycle, blue to green within it and red beyond; grey without
+FWHM), the baseline σ (median per DAQ cycle in ADC, one panel per string, a line per detector) and the QC acceptance per
+detector (pulser events passing `is_single_pulse`, forced triggers without pulser passing
+`is_empty_trace || is_single_pulse`). Only detectors with usability `on` are flagged (warning): a gain deviation, or a
+QC acceptance below `min_qc_acceptance_pct`; detectors with usability `ac` are labelled `(ac)` in these figures. The
+per-detector gain plot is saved below the debug plot level only for a flagged detector.
 
 # Inputs
 - `dsp` tier (`DataTier(:jldsp)`) of the `phy` data of the run, per detector, fields `timestamp`,
@@ -55,9 +55,8 @@ is saved below the debug plot level only for a flagged detector.
   `stability_time_vs_e10410_trig` and `stability_pulser_rate`; if more than `n_ref` finite
   pulser-triggered events pass `is_single_pulse`, `stability_gain_stability` (also below the debug level for a
   flagged detector).
-- Overview plots (channel `geds`): `stability_gain_overview`, `stability_blsigma_overview`, `stability_qc_acceptance`,
-  at the debug plot level `stability_blmean_overview`.
-- Plots of the pulser channel: `stability_pulser_gain`, `stability_pulser_rate`.
+- Overview plots (channel `geds`): `stability_gain_overview`, `stability_blsigma_overview`, `stability_qc_acceptance`.
+- Plot of the pulser channel: `stability_pulser_gain`.
 - Run report `stability_plots_phy`, with the rows `stability_gain_check` and `stability_qc_acceptance` per detector
   (warning: flagged), the overview plots and the pulser livetime estimate (pulser events × median pulser spacing).
 
@@ -217,16 +216,14 @@ function process_stability_plots_phy(processing_config, l200::LegendData, period
             low_acceptance && @warn "$det ($ch): QC acceptance below $min_qc_acceptance %"
         end
 
-        # Baseline per DAQ cycle: median shift in units of the run median of the baseline σ, and baseline σ / run median.
-        blmean_cycle, blsigma_cycle, gain_cycle = fill(NaN, n_cycles), fill(NaN, n_cycles), fill(NaN, n_cycles)
-        if data_cleaning && !isempty(bl_f)
+        # Baseline σ per DAQ cycle (median, ADC).
+        blsigma_cycle, gain_cycle = fill(NaN, n_cycles), fill(NaN, n_cycles)
+        max_deviation = NaN
+        if data_cleaning && !isempty(σbl)
             cycle = searchsortedlast.(Ref(cycle_unixtimes), time_s)
-            bl_ref, σbl_ref = median(bl_f), median(σbl)
             for c in 1:n_cycles
                 in_cycle = cycle .== c
-                count(in_cycle) >= n_ref ÷ 10 || continue
-                blmean_cycle[c] = (median(bl_f[in_cycle]) - bl_ref) / σbl_ref
-                blsigma_cycle[c] = median(σbl[in_cycle]) / σbl_ref
+                count(in_cycle) >= n_ref ÷ 10 && (blsigma_cycle[c] = median(σbl[in_cycle]))
             end
         end
 
@@ -307,7 +304,7 @@ function process_stability_plots_phy(processing_config, l200::LegendData, period
             gain = smooth(events, edges)
             n_events = smooth(events, edges, length).values
             ecal_det = get(ecal_pars, Symbol(det), PropDict())
-            max_deviation = haskey(ecal_det, e_type) ? max_deviation_fwhm * mvalue(ustrip(u"keV", ecal_det[e_type].fwhm.qbb)) : NaN
+            haskey(ecal_det, e_type) && (max_deviation = max_deviation_fwhm * mvalue(ustrip(u"keV", ecal_det[e_type].fwhm.qbb)))
 
             # A cycle mean of a few events scatters too much to be checked against the threshold.
             checked = n_events .>= n_ref ÷ 10
@@ -344,7 +341,7 @@ function process_stability_plots_phy(processing_config, l200::LegendData, period
         end
 
         return (processed = processed_dict, log = log_info_dict,
-                overview = (gain = gain_cycle, blmean = blmean_cycle, blsigma = blsigma_cycle, pulser_acceptance, forced_acceptance))
+                overview = (gain = gain_cycle ./ max_deviation, blsigma = blsigma_cycle, pulser_acceptance, forced_acceptance))
     end
 
     result_stability = parallel(det_stability_plots, chinfo, log_nt; timeout = timeout, retry = false,
@@ -378,20 +375,15 @@ function process_stability_plots_phy(processing_config, l200::LegendData, period
         cycle_axis = (xticks = (1:step:n_cycles, cycle_names[1:step:end]), xticklabelrotation = π / 4, xlabel = "DAQ cycle")
 
         run_overview_plot(:stability_gain_overview) do
-            return plot_detector_heatmap(detector_matrix(o -> o.gain), labels, strings; cycle_axis..., colorrange = (-2, 2),
-                                         colorbarlabel = "ΔE at Qββ, detector − pulser, mean per DAQ cycle (keV)",
+            return plot_detector_heatmap(detector_matrix(o -> o.gain), labels, strings; cycle_axis..., colorrange = (-3, 3),
+                                         colormap = THRESHOLD_COLORMAP,
+                                         colorbarlabel = "ΔE at Qββ / ($(max_deviation_fwhm) FWHM at Qββ), detector − pulser, mean per DAQ cycle",
                                          title = get_plottitle(filekey, :geds, "Gain Stability"))
         end
         run_overview_plot(:stability_blsigma_overview) do
-            return plot_detector_heatmap(detector_matrix(o -> o.blsigma), labels, strings; cycle_axis..., colorrange = (0.8, 1.2),
-                                         colorbarlabel = "Baseline σ / run median, median per DAQ cycle",
-                                         title = get_plottitle(filekey, :geds, "Baseline σ"))
-        end
-        # Many detectors switch between two baseline levels, so the mean is no stability measure at the info level.
-        @debug_plot run_overview_plot(:stability_blmean_overview) do
-            return plot_detector_heatmap(detector_matrix(o -> o.blmean), labels, strings; cycle_axis..., colorrange = (-5, 5),
-                                         colorbarlabel = "(Baseline − run median) / run median of baseline σ, median per DAQ cycle",
-                                         title = get_plottitle(filekey, :geds, "Baseline"))
+            return plot_detector_lines(detector_matrix(o -> o.blsigma), labels, strings; cycle_axis...,
+                                       ylabel = "Baseline σ (ADC)",
+                                       title = get_plottitle(filekey, :geds, "Baseline σ"))
         end
         run_overview_plot(:stability_qc_acceptance) do
             x = eachindex(labels)
@@ -414,7 +406,7 @@ function process_stability_plots_phy(processing_config, l200::LegendData, period
         end
     end
 
-    # --- pulser channel: gain from its in-time pulser events (excludes pulses displaced by a second trigger), and rate
+    # --- pulser channel: gain from its in-time pulser events (excludes pulses displaced by a second trigger), and livetime
     data_cleaning && run_overview_plot(:stability_pulser_gain, det_puls) do
         puls = read_ldata((:timestamp, puls_e_type, :aux_trig, :aux_trig_intime), l200, DataTier(:jlaux), :phy, period, run, det_puls)
         puls_e = getproperty(puls, puls_e_type)
@@ -425,21 +417,21 @@ function process_stability_plots_phy(processing_config, l200::LegendData, period
         edges = cycle_edges(events.time)
         return plot_gain(events, smooth(events, edges), edges, "Pulser", get_plottitle(filekey, det_puls, "Pulser Gain Stability"))
     end
-    pulser_livetime = Ref(NaN)
-    data_cleaning && run_overview_plot(:stability_pulser_rate, det_puls) do
-        puls = read_ldata((:timestamp, :aux_trig), l200, DataTier(:jlaux), :phy, period, run, det_puls)
-        t = sort(ustrip.(puls.timestamp[puls.aux_trig .&& isfinite.(puls.timestamp)]))
-        length(t) > 1 || throw(ArgumentError("only $(length(t)) pulser events"))
-        pulser_livetime[] = length(t) * median(diff(t))
-        bin = ustrip(u"s", smooth_window)
-        edges = first(t):bin:(last(t) + bin)
-        fig = Makie.Figure(size = (1000, 400))
-        ax = Makie.Axis(fig[1, 1]; title = get_plottitle(filekey, det_puls, "Pulser Rate"), xlabel = "Time since run start (h)",
-                        ylabel = "Pulser rate (Hz)")
-        Makie.stairs!(ax, (edges[1:(end - 1)] .- first(t)) ./ 3600, fit(Histogram, t, edges).weights ./ bin; step = :post)
-        Makie.current_axis!(ax)
-        LegendMakie.add_watermarks!(final = true)
-        return fig
+    pulser_livetime = NaN
+    if data_cleaning
+        try
+            pulser_livetime = @process_step "pulser livetime" begin
+                puls = read_ldata((:timestamp, :aux_trig), l200, DataTier(:jlaux), :phy, period, run, det_puls)
+                t = sort(ustrip.(puls.timestamp[puls.aux_trig .&& isfinite.(puls.timestamp)]))
+                length(t) > 1 || throw(ArgumentError("only $(length(t)) pulser events"))
+                length(t) * median(diff(t))
+            end
+        catch e
+            e isa ProcessStepError || rethrow()
+            push!(overview_log,
+                  (Channel = Symbol(det_puls), Status = ProcessStatus(0), Plot = :pulser_livetime,
+                   Error = truncate_error(e.exception)))
+        end
     end
 
     report = lreport()
@@ -456,7 +448,7 @@ function process_stability_plots_phy(processing_config, l200::LegendData, period
     if data_cleaning
         lreport!(report, "# Overview and pulser channel")
         lreport!(report, StructArray(overview_log))
-        lreport!(report, "Pulser livetime (pulser events × median spacing): $(round(pulser_livetime[]; digits = 0)) s")
+        lreport!(report, "Pulser livetime (pulser events × median spacing): $(round(pulser_livetime; digits = 0)) s")
     end
 
     @info "Write log report"

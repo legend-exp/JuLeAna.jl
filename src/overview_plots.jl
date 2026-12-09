@@ -53,6 +53,71 @@ function plot_detector_heatmap(values::AbstractMatrix, detectors::AbstractVector
 end
 
 """
+    THRESHOLD_COLORMAP
+
+Colormap for a value in units of its warning threshold, colour range `(-3, 3)`: blue (negative) through pale to green
+(positive) within ±1, red beyond it (red below, orange-red above), darker with the distance.
+"""
+const THRESHOLD_COLORMAP = vcat(Makie.resample_cmap(["#67000d", "#fc9272"], 100),
+                                Makie.resample_cmap(["#2166ac", "#e0f3f8", "#1a9850"], 100),
+                                Makie.resample_cmap(["#fd8d3c", "#800026"], 100))
+
+"""
+    plot_detector_lines(values::AbstractMatrix, detectors::AbstractVector, strings::AbstractVector; xticks,
+                        xlabel::AbstractString, ylabel::AbstractString, title::AbstractString, limits = Float64[],
+                        limitlabel = "Flag limit", ylims = nothing, borders = nothing, ac = nothing, xticklabelrotation = 0.0)
+
+Overview figure with one panel per string (legend titled with the string) and one line with markers per detector through
+`values[i, :]` (detector `detectors[i]`, x positions `1:size(values, 2)`). A non-finite value leaves a gap; the line of
+detector `i` also breaks at each x position in `borders[i]` (e.g. where its partition changes). Dashed red lines mark the
+y values `limits`. With `ylims`, all panels share that range and values outside it are drawn as triangles just inside the
+edge. With the `Bool` matrix `ac`, a black dot marks each point where it is `true` (usability `ac`).
+"""
+function plot_detector_lines(values::AbstractMatrix, detectors::AbstractVector, strings::AbstractVector; xticks, xlabel::AbstractString,
+                             ylabel::AbstractString, title::AbstractString, limits = Float64[], limitlabel = "Flag limit", ylims = nothing,
+                             borders = nothing, ac = nothing, xticklabelrotation = 0.0)
+    nx = size(values, 2)
+    string_ids = unique(strings)
+    nrows = cld(length(string_ids), 2)
+    fig = Makie.Figure(size = (2000, 320nrows + 200), figure_padding = (60, 21, 21, 45))
+    colors = Makie.to_colormap(:tab10)
+    markers = (:circle, :rect, :diamond)
+    axes = map(enumerate(string_ids)) do (k, s)
+        # x tick labels only in the bottom row (the x axes are linked)
+        bottom = fld1(k, 2) == nrows
+        ax = Makie.Axis(fig[fld1(k, 2), 2mod1(k, 2)-1]; ylabel, xticks, xticklabelrotation, title = k == 1 ? title : "",
+                        xlabel = bottom ? xlabel : "", xticklabelsvisible = bottom, xgridvisible = false)
+        isnothing(ylims) || Makie.ylims!(ax, ylims...)
+        isempty(limits) || Makie.hlines!(ax, limits; color = :red, linestyle = :dash, label = limitlabel)
+        for (n, i) in enumerate(findall(==(s), strings))
+            color, marker = colors[mod1(n, 10)], markers[fld1(n, 10)]
+            y = float.(values[i, :])
+            # values outside ylims are drawn 3 % inside the edge, where their triangle is not clipped
+            low, high = isnothing(ylims) ? (-Inf, Inf) : ylims
+            pad = isnothing(ylims) ? 0.0 : 0.03 * (high - low)
+            y_shown = ifelse.(y .> high, high - pad, ifelse.(y .< low, low + pad, y))
+            cuts = isnothing(borders) ? Float64[] : borders[i]
+            order = sortperm(vcat(1:nx, cuts))
+            Makie.scatterlines!(ax, vcat(1:nx, cuts)[order], vcat(y_shown, fill(NaN, length(cuts)))[order]; color, marker, markersize = 7,
+                                label = string(detectors[i]))
+            for (out, edge, m) in ((y .> high, high - pad, :utriangle), (y .< low, low + pad, :dtriangle))
+                any(out) && Makie.scatter!(ax, findall(out), fill(edge, count(out)); color, marker = m, markersize = 14)
+            end
+            marked = isnothing(ac) ? falses(nx) : ac[i, :] .&& isfinite.(y)
+            any(marked) && Makie.scatter!(ax, findall(marked), y_shown[marked]; color = :black, markersize = 5, label = "Usability ac")
+        end
+        Makie.xlims!(ax, 0.5, nx + 0.5)
+        Makie.Legend(fig[fld1(k, 2), 2mod1(k, 2)], ax, "String $s"; unique = true, framevisible = false, labelsize = 11, rowgap = 0,
+                     tellheight = false)
+        return ax
+    end
+    Makie.linkxaxes!(axes...)
+    Makie.current_axis!(axes[min(2, end)])
+    LegendMakie.add_watermarks!(final = true, position = "outer top")
+    return fig
+end
+
+"""
     detector_order(chinfo_rows)
 
 Permutation that orders channel-info rows by string and position, the detector order of the overview figures.
@@ -66,8 +131,10 @@ Values of the period overview of [`p_process_stability_plots_phy`](@ref) per det
 position, the detectors of its `detectors` selection in any run) and analysis `cal` run (columns, the rows of
 `rinfo_cal`): usability, cal partition, the Tl-208 FEP position (ADC) and FWHM at `Qbb` (keV) of `e_type`, the DEP and
 SEP survival-fraction pulls (run − partition) / σ run, and the A/E μ and σ at `Qbb` on the A/E scale before the per-run
-normalization (the run calibration divides A/E by that run's mode, which would hide a drift between runs). A missing
-parameter gives `NaN` (`missing` for usability and partition), with a warning where the configuration does not fit. `stability_config` is the `stability_plots` section of the QC config; the
+normalization (the run calibration divides A/E by that run's mode, which would hide a drift between runs), with their
+uncertainties from the fit parameters and their covariance (`NaN` where these are not stored as for the LegendSpecFits
+functions `f_aoe_mu` and `f_aoe_sigma`). A missing parameter gives `NaN` (`missing` for usability and partition), with a
+warning where the configuration does not fit. `stability_config` is the `stability_plots` section of the QC config; the
 returned `settings` hold its optional keys with their defaults. Each run's `rpars.psd` and `rpars.aoe` are read once,
 each detector-partition file of `ppars.psd` once.
 """
@@ -123,7 +190,7 @@ function stability_cal_parameters(processing_config, l200::LegendData, period::D
                 return Measurements.uncertainty(sf_run) > 0 ? (mvalue(sf_run) - mvalue(sf_part)) / Measurements.uncertainty(sf_run) : NaN
             end
 
-            aoe_μ = aoe_σ = NaN
+            aoe_μ = aoe_σ = aoe_μ_err = aoe_σ_err = NaN
             a = get(raoe, det, PropDict())
             correction = haskey(a, settings.aoe_type) ? get(a[settings.aoe_type], :correction, PropDict()) : PropDict()
             # The run's normalization is stored only in the classifier expression "((<A/E> / <norm>) - (<μ>) ) / (<σ>)".
@@ -137,8 +204,12 @@ function stability_cal_parameters(processing_config, l200::LegendData, period::D
                 aoe_norm = parse(Float64, m[2])
                 aoe_μ = aoe_norm * ustrip(NoUnits, ljl_propfunc(correction.μ_compton.func)(at_qbb))
                 aoe_σ = aoe_norm * ustrip(NoUnits, ljl_propfunc(correction.σ_compton.func)(at_qbb))
+                # gradients of the LegendSpecFits fit functions f_aoe_mu (p1 + p2 E) and f_aoe_sigma (sqrt(p1² + p2²/E²))
+                aoe_μ_err = aoe_norm * compton_fit_uncertainty(correction.μ_compton, (p, E) -> (1.0, E), Qbb)
+                aoe_σ_err = aoe_norm * compton_fit_uncertainty(correction.σ_compton,
+                                                               (p, E) -> (s = sqrt(p[1]^2 + p[2]^2 / E^2); (p[1] / s, p[2] / (E^2 * s))), Qbb)
             end
-            cells[(det, j)] = (; c.usability, c.partition, fep, fwhm, dep_pull, sep_pull, aoe_μ, aoe_σ)
+            cells[(det, j)] = (; c.usability, c.partition, fep, fwhm, dep_pull, sep_pull, aoe_μ, aoe_σ, aoe_μ_err, aoe_σ_err)
         end
     end
     dets = collect(keys(chinfo_rows))
@@ -148,5 +219,16 @@ function stability_cal_parameters(processing_config, l200::LegendData, period::D
     return (; dets, strings = [chinfo_rows[d].detstring for d in dets], runs = [ri.run for ri in rinfo_cal],
             usability = cell_matrix(:usability, missing), partition = cell_matrix(:partition, missing), fep = cell_matrix(:fep, NaN),
             fwhm = cell_matrix(:fwhm, NaN), dep_pull = cell_matrix(:dep_pull, NaN), sep_pull = cell_matrix(:sep_pull, NaN),
-            aoe_μ = cell_matrix(:aoe_μ, NaN), aoe_σ = cell_matrix(:aoe_σ, NaN), settings)
+            aoe_μ = cell_matrix(:aoe_μ, NaN), aoe_σ = cell_matrix(:aoe_σ, NaN), aoe_μ_err = cell_matrix(:aoe_μ_err, NaN),
+            aoe_σ_err = cell_matrix(:aoe_σ_err, NaN), settings)
+end
+
+# Uncertainty at `Qbb` (keV) of a stored two-parameter Compton-band fit with the gradient `gradient(par, E)` of its
+# function (`par` and `gof.covmat` in keV-based units), propagated with the covariance (slope and intercept of μ are
+# strongly correlated). `NaN` if the fit has no covariance or another number of parameters.
+function compton_fit_uncertainty(compton_fit, gradient, Qbb)
+    haskey(compton_fit, :par) && haskey(get(compton_fit, :gof, PropDict()), :covmat) && length(compton_fit.par) == 2 || return NaN
+    grad = gradient(mvalue.(ustrip.(compton_fit.par)), Qbb)
+    cov = compton_fit.gof.covmat
+    return sqrt(sum(grad[k] * cov[k][l] * grad[l] for k in 1:2, l in 1:2))
 end

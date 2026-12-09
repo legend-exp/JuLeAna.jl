@@ -10,7 +10,8 @@ detector's partition are shown together. Each plot is made and logged separately
 plot does not stop the others.
 
 Plot groups (keyword `plot_groups`, see [`STABILITY_PLOT_GROUPS`](@ref)):
-- `data_cleaning`: `stability_gain_stability` per detector and partition;
+- `data_cleaning`: `stability_gain_stability` per detector and partition, `stability_qc_acceptance_pulser` and
+  `stability_qc_acceptance_forced`;
 - `partitioning`: `stability_fep_position`, `stability_psd_pull_Tl208DEP`, `stability_psd_pull_Tl208SEP`,
   `stability_aoe_fast_shift`, `stability_aoe_slow_drift`, `stability_aoe_detector`, with their flags;
 - `overview`: `stability_fwhm_qbb` and the per-detector plots of the raw quantities (`stability_time_vs_*`,
@@ -18,8 +19,12 @@ Plot groups (keyword `plot_groups`, see [`STABILITY_PLOT_GROUPS`](@ref)):
 The data of the partitions are read only for `data_cleaning` or `overview`, the cal run parameters only for
 `partitioning` or `overview`.
 
-Overview figures of the period from the calibration parameters of its analysis `cal` runs (detector × run, a black bar
-where a detector's cal partition changes, built once on their own axes):
+QC acceptance per detector and `phy` run of the processed detector-partitions, as in `process_stability_plots_phy`
+(pulser events passing `is_single_pulse`, forced triggers without pulser passing `is_empty_trace || is_single_pulse`),
+one panel per string with a line per detector and the line `min_qc_acceptance_pct` (no flag here).
+
+Overview figures of the period from the calibration parameters of its analysis `cal` runs (one panel per string, a line
+per detector over the runs, broken where the detector's cal partition changes, built once on their own axes):
 - the Tl-208 FEP position of `e_type` relative to its median over the runs of the same cal partition in the period;
 - the FWHM at `Qbb` of `e_type`;
 - the PSD survival fraction of the Tl-208 DEP and SEP, run minus partition value in units of the run uncertainty, for the
@@ -29,14 +34,15 @@ where a detector's cal partition changes, built once on their own axes):
   of the cal partition in the period) / mean σ of the partition. A fast shift above 0.25, the split rule of the earlier
   A/E stability check, is only shown, not flagged.
 Detectors with usability `on` in a run are flagged there by a FEP deviation above `max_fep_deviation_pct`, a PSD pull
-beyond `max_psd_pull` or an A/E slow drift beyond `max_aoe_drift`; a detector with a flagged A/E drift gets its
-four-panel A/E figure below the debug plot level.
+beyond `max_psd_pull` or an A/E slow drift beyond `max_aoe_drift`. Every detector with A/E values gets a four-panel A/E
+figure: μ (with the runs where the σ/4 rule would split), σ with its weighted mean ± 3 errors per cal partition, the fast
+shift and the slow drift, with the uncertainties of the fit, cal partitions shaded.
 
 # Inputs
 - `dsp` tier (`DataTier(:jldsp)`) of the `phy` data of all runs of each detector's partition,
   fields `timestamp`, `blmean`, `blsigma` and `e_10410`; events with non-finite values are
   dropped.
-- `jlqcs` tier field `is_single_pulse` of the detector, over the same runs.
+- `jlqcs` tier fields `is_single_pulse`, `is_forced` and `is_empty_trace` of the detector, over the same runs.
 - `jlaux` tier fields `aux_trig` and the pulser energy (`stability_plots.puls_e_type`) of the
   pulser channel `stability_plots.puls_detector`, over the same runs. This is not
   `pulser.puls_detector`, the channel used for pulser tagging.
@@ -48,8 +54,8 @@ four-panel A/E figure below the debug plot level.
   `max_aoe_drift` (default 0.75).
 - Per analysis `cal` run of the period: `l200.par.rpars.ecal[period, run]`, `rpars.aoe[period, run]` and
   `rpars.psd[period, run]`, the partition values `l200.par.ppars.psd[det, part]` of each detector's cal partition, the
-  PSD config (`psd_classifiers`, `aoe.e_type`) and the cal partitions of `channelinfo`. A missing parameter leaves a grey
-  cell.
+  PSD config (`psd_classifiers`, `aoe.e_type`) and the cal partitions of `channelinfo`. A missing parameter leaves a gap
+  in the line.
 
 # Outputs
 - Plots per detector and partition: `stability_time_vs_bl`, `stability_time_vs_blsigma`,
@@ -57,10 +63,10 @@ four-panel A/E figure below the debug plot level.
   `stability_time_vs_e10410_trig` and `stability_pulser_rate`. If more than `n_ref` finite
   pulser-triggered events pass `is_single_pulse`: `stability_gain_stability`. Only `stability_pulser_rate` and
   `stability_gain_stability` are saved below the debug plot level.
-- Overview plots of the period (partition `<period>`, category `cal`, channel `geds`): `stability_fep_position`,
-  `stability_fwhm_qbb`, `stability_psd_pull_Tl208DEP`, `stability_psd_pull_Tl208SEP`, `stability_aoe_fast_shift`,
-  `stability_aoe_slow_drift`, with a dot where the detector has usability `ac` in that run; per detector
-  `stability_aoe_detector` (below the debug plot level only if flagged).
+- Overview plots (partition `<period>`, channel `geds`): category `phy` `stability_qc_acceptance_pulser`,
+  `stability_qc_acceptance_forced`; category `cal` `stability_fep_position`, `stability_fwhm_qbb`,
+  `stability_psd_pull_Tl208DEP`, `stability_psd_pull_Tl208SEP`, `stability_aoe_fast_shift`, `stability_aoe_slow_drift`,
+  with a dot where the detector has usability `ac` in that run; per detector `stability_aoe_detector`.
 - Partition report `stability_plots_phy`, with the overview plots and the flagged detector-runs.
 
 No parameters are written.
@@ -114,6 +120,8 @@ function p_process_stability_plots_phy(processing_config, l200::LegendData, peri
 
         partinfo_det = partitioninfo(l200, det, part)
         filekey_det = first(getproperty(partinfo_det, :phy)).startkey
+        # the runs with phy data, as `read_ldata` selects them from a run table, so that the per-run reads line up
+        runs_det = filter(ri -> !isempty(only(runinfo(l200, (ri.period, ri.run, :phy))).keys), partinfo_det)
 
         if only_first_period && period != first(partinfo_det.period)
             @info "Skip $det in partition $part for period $period, as it starts in period $(first(partinfo_det.period))"
@@ -139,17 +147,20 @@ function p_process_stability_plots_phy(processing_config, l200::LegendData, peri
         @debug "Loaded pulser channel info for partition $part: $chinfo_puls"
 
         data = @process_step "data loader" begin
-            read_ldata((:timestamp, :blmean, :blsigma, :e_10410), l200, DataTier(:jldsp), :phy, partinfo_det, det)
+            read_ldata((:timestamp, :blmean, :blsigma, :e_10410), l200, DataTier(:jldsp), :phy, runs_det, det)
         end
 
         puls = @process_step "pulser data loader" begin
-            read_ldata((puls_e_type, :aux_trig), l200, DataTier(:jlaux), :phy, partinfo_det, det_puls)
+            read_ldata((puls_e_type, :aux_trig), l200, DataTier(:jlaux), :phy, runs_det, det_puls)
         end
         puls_energy = getproperty(puls, puls_e_type)
 
-        qc = @process_step "QC data loader" begin
-            read_ldata((:is_single_pulse,), l200, DataTier(:jlqcs), :phy, partinfo_det, det).is_single_pulse
+        # per run, for the QC acceptance of each run
+        qc_runs = @process_step "QC data loader" begin
+            [read_ldata((:is_single_pulse, :is_forced, :is_empty_trace), l200, DataTier(:jlqcs), :phy, ri.period, ri.run, det)
+             for ri in runs_det]
         end
+        qc = reduce(vcat, [q.is_single_pulse for q in qc_runs])
 
         timestamp, time_s, bl_f, σbl, e10410, puls_e, aux_trig, single_pulse = @process_step "finite event filter" begin
             length(puls_energy) == length(data.timestamp) ||
@@ -160,6 +171,16 @@ function p_process_stability_plots_phy(processing_config, l200::LegendData, peri
             timestamp = data.timestamp[finite_data]
             (timestamp, ustrip.(timestamp), float.(data.blmean[finite_data]), float.(data.blsigma[finite_data]),
              float.(data.e_10410[finite_data]), puls_energy[finite_data], puls.aux_trig[finite_data], qc[finite_data])
+        end
+
+        # QC acceptance per run over all its events, as in `process_stability_plots_phy`.
+        run_ends = cumsum(length.(qc_runs))
+        qc_acceptance = map(eachindex(qc_runs)) do k
+            q, trig = qc_runs[k], puls.aux_trig[(run_ends[k] - length(qc_runs[k]) + 1):run_ends[k]]
+            is_ft = q.is_forced .&& .!trig
+            return (period = runs_det.period[k], run = runs_det.run[k],
+                    pulser = 100 * count(q.is_single_pulse .&& trig) / count(trig),
+                    forced = 100 * count((q.is_empty_trace .|| q.is_single_pulse) .&& is_ft) / count(is_ft))
         end
 
         log_info_dict = Dict{Symbol,NamedTuple}()
@@ -248,7 +269,7 @@ function p_process_stability_plots_phy(processing_config, l200::LegendData, peri
             @warn "Not enough pulser statistics for gain plot: $det in partition $part"
         end
 
-        return (processed = processed_dict, log = log_info_dict)
+        return (processed = processed_dict, log = log_info_dict, overview = (; qc_acceptance))
     end
 
     # execute in parallel
@@ -261,15 +282,15 @@ function p_process_stability_plots_phy(processing_config, l200::LegendData, peri
 
     @info "Finished stability plot generation"
 
-    # --- overview figures of the period from the cal run parameters
+    # --- overview figures: QC acceptance per run of the processed detector-partitions, and of the period from the cal run parameters
     overview_log = NamedTuple{(:Channel, :Status, :Plot, :Error),Tuple{Symbol,ProcessStatus,Symbol,String}}[]
     flags = NamedTuple{(:Detector, :Run, :Plot, :Value),Tuple{Symbol,Symbol,Symbol,Float64}}[]
     rinfo_cal = runinfo(l200, period) |> filterby(@pf $cal.is_analysis_run)
     period_part = Symbol(string(period))
-    function run_overview_plot(make_plot::Function, plot_name::Symbol, ch = :geds)
+    function run_overview_plot(make_plot::Function, plot_name::Symbol, ch = :geds; filekey = first(rinfo_cal).cal.startkey)
         status, message = try
             @process_step "$plot_name plot" begin
-                save_plot(make_plot(), l200, period_part, first(rinfo_cal).cal.startkey, ch, plot_name)
+                save_plot(make_plot(), l200, period_part, filekey, ch, plot_name)
             end
             ProcessStatus(1), ""
         catch e
@@ -278,6 +299,32 @@ function p_process_stability_plots_phy(processing_config, l200::LegendData, peri
         end
         return push!(overview_log, (Channel = Symbol(ch), Status = status, Plot = plot_name, Error = message))
     end
+
+    acceptance_rows = [first(x) => last(x).overview.qc_acceptance for x in result_stability if haskey(last(x), :overview)]
+    if data_cleaning && !isempty(acceptance_rows)
+        acc_runs = sort(unique((a.period, a.run) for (_, acc) in acceptance_rows for a in acc))
+        # one row per detector, filled from all its partitions
+        acc_chinfo = Dict(c.detector => c for (c, _) in acceptance_rows)
+        acc_dets = collect(keys(acc_chinfo))
+        acc_dets = acc_dets[detector_order([acc_chinfo[d] for d in acc_dets])]
+        pulser_acc, forced_acc = fill(NaN, length(acc_dets), length(acc_runs)), fill(NaN, length(acc_dets), length(acc_runs))
+        for (c, acc) in acceptance_rows, a in acc
+            i, j = findfirst(==(c.detector), acc_dets), findfirst(==((a.period, a.run)), acc_runs)
+            pulser_acc[i, j], forced_acc[i, j] = a.pulser, a.forced
+        end
+        min_qc_acceptance = get(dataprod_config(l200).qc(filekey).stability_plots, :min_qc_acceptance_pct, 99.0)
+        acc_axis = (xticks = (eachindex(acc_runs), ["$p-$r" for (p, r) in acc_runs]), xticklabelrotation = π / 4, xlabel = "Run")
+        for (plot_name, values, events) in ((:stability_qc_acceptance_pulser, pulser_acc, "Pulser Events"),
+                                            (:stability_qc_acceptance_forced, forced_acc, "Forced Triggers"))
+            run_overview_plot(plot_name; filekey) do
+                return plot_detector_lines(values, acc_dets, [acc_chinfo[d].detstring for d in acc_dets]; acc_axis...,
+                                           limits = [min_qc_acceptance], limitlabel = "Run-wise flag limit", ylims = (96, 100.2),
+                                           ylabel = "QC acceptance (%)",
+                                           title = get_plottitle(filekey, period_part, :geds, "QC Acceptance of $events"))
+            end
+        end
+    end
+
     cal_pars = try
         @process_step "cal run parameters" begin
             if partitioning || overview
@@ -291,7 +338,7 @@ function p_process_stability_plots_phy(processing_config, l200::LegendData, peri
         nothing
     end
     if !isnothing(cal_pars)
-        (; dets, strings, runs, usability, partition, fep, fwhm, dep_pull, sep_pull, aoe_μ, aoe_σ, settings) = cal_pars
+        (; dets, strings, runs, usability, partition, fep, fwhm, dep_pull, sep_pull, aoe_μ, aoe_σ, aoe_μ_err, aoe_σ_err, settings) = cal_pars
         nd, nr = length(dets), length(runs)
         run_names = [Symbol(string(r)) for r in runs]
         run_axis = (xticks = (1:nr, string.(runs)), xlabel = "Run")
@@ -313,76 +360,108 @@ function p_process_stability_plots_phy(processing_config, l200::LegendData, peri
         end
         partitioning && flag!(fep_rel, :stability_fep_position, settings.max_fep_deviation_pct)
         partitioning && run_overview_plot(:stability_fep_position) do
-            return plot_detector_heatmap(fep_rel, dets, strings; run_axis..., borders, ac, colorrange = (-0.1, 0.1),
-                                         colorbarlabel = "Tl-208 FEP position − median of the cal partition in the period (%)",
-                                         title = title("FEP Position"))
+            return plot_detector_lines(fep_rel, dets, strings; run_axis..., borders, ac, ylims = (-0.2, 0.2),
+                                       limits = [-settings.max_fep_deviation_pct, settings.max_fep_deviation_pct],
+                                       ylabel = "Tl-208 FEP − partition median (%)", title = title("FEP Position"))
         end
         overview && run_overview_plot(:stability_fwhm_qbb) do
-            return plot_detector_heatmap(fwhm, dets, strings; run_axis..., borders, ac, colorrange = (2.0, 4.0), colormap = :viridis,
-                                         colorbarlabel = "FWHM at Qββ (keV)", title = title("FWHM at Qbb"))
+            return plot_detector_lines(fwhm, dets, strings; run_axis..., borders, ac, ylims = (1.5, 6.0), ylabel = "FWHM at Qββ (keV)",
+                                       title = title("FWHM at Qbb"))
         end
         for (peak, pull) in (("Tl208DEP", dep_pull), ("Tl208SEP", sep_pull))
             plot_name = Symbol("stability_psd_pull_$peak")
             partitioning && flag!(pull, plot_name, settings.max_psd_pull)
             partitioning && run_overview_plot(plot_name) do
-                return plot_detector_heatmap(pull, dets, strings; run_axis..., borders, ac, colorrange = (-3, 3),
-                                             colorbarlabel = "$peak survival fraction, (run − partition) / σ run",
-                                             title = title("PSD Survival Fraction $peak"))
+                return plot_detector_lines(pull, dets, strings; run_axis..., borders, ac, ylims = (-6, 6),
+                                           limits = [-settings.max_psd_pull, settings.max_psd_pull],
+                                           ylabel = "(SF run − SF partition) / σ run",
+                                           title = title("PSD Survival Fraction $peak"))
             end
         end
 
-        fast, slow = fill(NaN, nd, nr), fill(NaN, nd, nr)
+        # A/E shifts within a cal partition only (a shift at a partition border is what the border is for), with the
+        # uncertainties of μ propagated (runs taken as independent).
+        fast, slow, fast_err, slow_err = (fill(NaN, nd, nr) for _ in 1:4)
         for i in 1:nd
             js = findall(j -> isfinite(aoe_μ[i, j]) && isfinite(aoe_σ[i, j]), 1:nr)
-            # within a cal partition only: a shift at a partition border is what the border is for
             for jj in same_partition(i)
                 jj = intersect(jj, js)
                 isempty(jj) && continue
-                slow[i, jj] .= (aoe_μ[i, jj] .- aoe_μ[i, first(jj)]) ./ mean(aoe_σ[i, jj])
+                σ_mean = mean(aoe_σ[i, jj])
+                slow[i, jj] .= (aoe_μ[i, jj] .- aoe_μ[i, first(jj)]) ./ σ_mean
+                slow_err[i, jj] .= sqrt.(aoe_μ_err[i, jj] .^ 2 .+ aoe_μ_err[i, first(jj)]^2) ./ σ_mean
+                slow_err[i, first(jj)] = aoe_μ_err[i, first(jj)] / σ_mean  # the reference's own uncertainty, as in the template
                 for k in 2:length(jj)
                     fast[i, jj[k]] = abs(aoe_μ[i, jj[k]] - aoe_μ[i, jj[k-1]]) / aoe_σ[i, jj[k]]
+                    fast_err[i, jj[k]] = sqrt(aoe_μ_err[i, jj[k]]^2 + aoe_μ_err[i, jj[k-1]]^2) / aoe_σ[i, jj[k]]
                 end
             end
         end
-        n_flags = length(flags)
         partitioning && flag!(slow, :stability_aoe_slow_drift, settings.max_aoe_drift)
-        aoe_flagged = Set(f.Detector for f in flags[(n_flags + 1):end])
         partitioning && run_overview_plot(:stability_aoe_fast_shift) do
-            return plot_detector_heatmap(fast, dets, strings; run_axis..., borders, ac, colorrange = (0, 0.5), colormap = :viridis,
-                                         colorbarlabel = "A/E |μ − μ previous run of the cal partition| / σ at Qββ ($(settings.aoe_type))",
-                                         title = title("A/E Fast Shift"))
+            return plot_detector_lines(fast, dets, strings; run_axis..., borders, ac, ylims = (0, 1), limits = [0.25],
+                                       limitlabel = "σ/4 rule", ylabel = "A/E |μ − μ previous| / σ at Qββ",
+                                       title = title("A/E Fast Shift"))
         end
         partitioning && run_overview_plot(:stability_aoe_slow_drift) do
-            return plot_detector_heatmap(slow, dets, strings; run_axis..., borders, ac, colorrange = (-1, 1),
-                                         colorbarlabel = "A/E (μ − μ first run of the cal partition) / ⟨σ⟩ at Qββ ($(settings.aoe_type))",
-                                         title = title("A/E Slow Drift"))
+            return plot_detector_lines(slow, dets, strings; run_axis..., borders, ac, ylims = (-2, 2),
+                                       limits = [-settings.max_aoe_drift, settings.max_aoe_drift],
+                                       ylabel = "A/E (μ − μ first) / ⟨σ⟩ at Qββ", title = title("A/E Slow Drift"))
         end
-        # Four-panel A/E figure of a detector: μ, σ, fast shift with the 0.25 split rule, slow drift with the flag threshold.
+        # Four-panel A/E figure of a detector (layout of the AoE_Stability template): μ with the runs where the σ/4 rule
+        # would split, σ with its weighted partition mean ± 3 errors, fast shift and slow drift; cal partitions shaded.
         function plot_aoe_detector(i)
-            fig = Makie.Figure(size = (1600, 1000))
-            panels = (("μ at Qββ (before per-run normalization)", aoe_μ, nothing), ("σ at Qββ", aoe_σ, nothing),
-                      ("|μ − μ previous| / σ", fast, [0.25]),
-                      ("(μ − μ first) / ⟨σ⟩ partition", slow, [-settings.max_aoe_drift, settings.max_aoe_drift]))
-            axes = map(enumerate(panels)) do (k, (ylabel, M, lines))
-                ax = Makie.Axis(fig[fld1(k, 2), mod1(k, 2)]; ylabel, xticks = run_axis.xticks, xticklabelrotation = π / 4,
-                                title = k == 1 ? get_plottitle(first(rinfo_cal).cal.startkey, period_part, dets[i], "A/E Stability") : "")
-                isempty(borders[i]) || Makie.vlines!(ax, borders[i]; color = :black, linestyle = :dash, linewidth = 1)
-                isnothing(lines) || Makie.hlines!(ax, lines; color = :red, linestyle = :dash)
-                Makie.scatter!(ax, 1:nr, M[i, :])
-                return ax
+            fig = Makie.Figure(size = (1800, 1100), figure_padding = (21, 40, 21, 45))
+            axis_kwargs = (xticks = run_axis.xticks, xticklabelrotation = π / 4, xgridvisible = false)
+            axμ = Makie.Axis(fig[1, 1]; ylabel = "A/E μ at Qββ (before per-run normalization)", axis_kwargs...,
+                             title = get_plottitle(first(rinfo_cal).cal.startkey, period_part, dets[i], "A/E Stability"))
+            axσ = Makie.Axis(fig[1, 2]; ylabel = "A/E σ at Qββ (before per-run normalization)", axis_kwargs...)
+            axf = Makie.Axis(fig[2, 1]; ylabel = "|μ − μ previous| / σ", xlabel = "Cal run", axis_kwargs...)
+            axs = Makie.Axis(fig[2, 2]; ylabel = "(μ − μ first) / ⟨σ⟩ partition", xlabel = "Cal run", axis_kwargs...)
+            groups = filter(!isempty, same_partition(i))
+            shades = ((:grey, 0.15), (LegendMakie.BEGeOrange, 0.12), (LegendMakie.AchatBlue, 0.10))
+            for ax in (axμ, axσ, axf, axs), (k, g) in enumerate(groups)
+                Makie.vspan!(ax, first(g) - 0.5, last(g) + 0.5; color = shades[mod1(k, 3)])
             end
-            Makie.linkxaxes!(axes...)
-            Makie.current_axis!(axes[2])  # the watermark goes right of the top-right panel
-            LegendMakie.add_watermarks!(final = true)
+            x = 1:nr
+            Makie.errorbars!(axμ, x, aoe_μ[i, :], aoe_μ_err[i, :]; color = LegendMakie.AchatBlue)
+            Makie.scatterlines!(axμ, x, aoe_μ[i, :]; color = LegendMakie.AchatBlue, linestyle = :dash, markersize = 7, label = "μ")
+            split = findall(>(0.25), replace(fast[i, :], NaN => 0.0))
+            top = maximum(filter(isfinite, aoe_μ[i, :] .+ replace(aoe_μ_err[i, :], NaN => 0.0)))
+            isempty(split) || Makie.scatter!(axμ, split, fill(top, length(split)); marker = :dtriangle, color = LegendMakie.PPCPurple,
+                                             markersize = 12, label = "σ/4 rule split")
+            for g in groups
+                ok = filter(j -> isfinite(aoe_σ[i, j]) && aoe_σ_err[i, j] > 0, g)
+                isempty(ok) && continue
+                w = 1 ./ aoe_σ_err[i, ok] .^ 2
+                σ_mean, σ_mean_err = sum(w .* aoe_σ[i, ok]) / sum(w), sqrt(1 / sum(w))
+                Makie.band!(axσ, [first(g) - 0.5, last(g) + 0.5], fill(σ_mean - 3σ_mean_err, 2), fill(σ_mean + 3σ_mean_err, 2);
+                            color = (:black, 0.12))
+                Makie.lines!(axσ, [first(g) - 0.5, last(g) + 0.5], fill(σ_mean, 2); color = :black, linewidth = 2,
+                             label = "Partition mean ± 3 err")
+            end
+            Makie.errorbars!(axσ, x, aoe_σ[i, :], aoe_σ_err[i, :]; color = LegendMakie.BEGeOrange)
+            Makie.scatterlines!(axσ, x, aoe_σ[i, :]; color = LegendMakie.BEGeOrange, linestyle = :dash, markersize = 7, label = "σ")
+            for (ax, y, y_err, limits, label, limitlabel) in ((axf, fast, fast_err, [0.25], "Fast shift", "σ/4 rule"),
+                                                              (axs, slow, slow_err, [-settings.max_aoe_drift, settings.max_aoe_drift],
+                                                               "Slow drift", "Flag limit"))
+                Makie.errorbars!(ax, x, y[i, :], y_err[i, :]; color = LegendMakie.CoaxGreen)
+                Makie.scatterlines!(ax, x, y[i, :]; color = LegendMakie.CoaxGreen, linestyle = :dash, markersize = 7, label)
+                Makie.hlines!(ax, limits; color = :firebrick, linestyle = :dash, label = limitlabel)
+            end
+            Makie.linkxaxes!(axμ, axσ, axf, axs)
+            for ax in (axμ, axσ, axf, axs)
+                Makie.xlims!(ax, 0.5, nr + 0.5)
+                Makie.axislegend(ax; position = ax === axσ ? :rb : :lt, unique = true, framevisible = false,
+                                 margin = ax === axσ ? (10, 10, 10, 10) : (10, 10, 10, 28))
+            end
+            Makie.current_axis!(axσ)
+            LegendMakie.add_watermarks!(final = true, position = "outer top")
             return fig
         end
         for i in 1:nd
             partitioning && any(isfinite, aoe_μ[i, :]) || continue
-            if dets[i] in aoe_flagged
-                run_overview_plot(() -> plot_aoe_detector(i), :stability_aoe_detector, dets[i])
-            else
-                @debug_plot run_overview_plot(() -> plot_aoe_detector(i), :stability_aoe_detector, dets[i])
-            end
+            run_overview_plot(() -> plot_aoe_detector(i), :stability_aoe_detector, dets[i])
         end
     end
 

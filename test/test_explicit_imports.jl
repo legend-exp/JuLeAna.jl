@@ -25,6 +25,7 @@ Test.@testset "ExplicitImports" begin
                                                     :CoreLogging, :env_override_minlevel,
                                                     # Non-public names of the LEGEND and utility packages used by the processors.
                                                     :fast_flatten, :set_timelimit, :_fix_vov, :AchatBlue, :BEGeOrange, :CoaxGreen,
+                                                    :PPCPurple,
                                                     :add_watermarks!, :parameterplot!, :tottime, :totallocated, :todict, :format_bytes,
                                                     # ParallelProcessingTools' parser of SLURM flags, which also sizes its own worker
                                                     # command (`worker_start_script`).
