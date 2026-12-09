@@ -59,7 +59,8 @@ four-panel A/E figure below the debug plot level.
   `stability_gain_stability` are saved below the debug plot level.
 - Overview plots of the period (partition `<period>`, category `cal`, channel `geds`): `stability_fep_position`,
   `stability_fwhm_qbb`, `stability_psd_pull_Tl208DEP`, `stability_psd_pull_Tl208SEP`, `stability_aoe_fast_shift`,
-  `stability_aoe_slow_drift`; per detector `stability_aoe_detector` (below the debug plot level only if flagged).
+  `stability_aoe_slow_drift`, with a dot where the detector has usability `ac` in that run; per detector
+  `stability_aoe_detector` (below the debug plot level only if flagged).
 - Partition report `stability_plots_phy`, with the overview plots and the flagged detector-runs.
 
 No parameters are written.
@@ -294,6 +295,7 @@ function p_process_stability_plots_phy(processing_config, l200::LegendData, peri
         nd, nr = length(dets), length(runs)
         run_names = [Symbol(string(r)) for r in runs]
         run_axis = (xticks = (1:nr, string.(runs)), xlabel = "Run")
+        ac = isequal.(usability, :ac)
         # x positions where a detector's cal partition changes
         borders = [[j - 0.5
                     for j in 2:nr if !ismissing(partition[i, j]) && !ismissing(partition[i, j-1]) && partition[i, j] != partition[i, j-1]]
@@ -311,19 +313,19 @@ function p_process_stability_plots_phy(processing_config, l200::LegendData, peri
         end
         partitioning && flag!(fep_rel, :stability_fep_position, settings.max_fep_deviation_pct)
         partitioning && run_overview_plot(:stability_fep_position) do
-            return plot_detector_heatmap(fep_rel, dets, strings; run_axis..., borders, colorrange = (-0.1, 0.1),
+            return plot_detector_heatmap(fep_rel, dets, strings; run_axis..., borders, ac, colorrange = (-0.1, 0.1),
                                          colorbarlabel = "Tl-208 FEP position − median of the cal partition in the period (%)",
                                          title = title("FEP Position"))
         end
         overview && run_overview_plot(:stability_fwhm_qbb) do
-            return plot_detector_heatmap(fwhm, dets, strings; run_axis..., borders, colorrange = (2.0, 4.0), colormap = :viridis,
+            return plot_detector_heatmap(fwhm, dets, strings; run_axis..., borders, ac, colorrange = (2.0, 4.0), colormap = :viridis,
                                          colorbarlabel = "FWHM at Qββ (keV)", title = title("FWHM at Qbb"))
         end
         for (peak, pull) in (("Tl208DEP", dep_pull), ("Tl208SEP", sep_pull))
             plot_name = Symbol("stability_psd_pull_$peak")
             partitioning && flag!(pull, plot_name, settings.max_psd_pull)
             partitioning && run_overview_plot(plot_name) do
-                return plot_detector_heatmap(pull, dets, strings; run_axis..., borders, colorrange = (-3, 3),
+                return plot_detector_heatmap(pull, dets, strings; run_axis..., borders, ac, colorrange = (-3, 3),
                                              colorbarlabel = "$peak survival fraction, (run − partition) / σ run",
                                              title = title("PSD Survival Fraction $peak"))
             end
@@ -346,12 +348,12 @@ function p_process_stability_plots_phy(processing_config, l200::LegendData, peri
         partitioning && flag!(slow, :stability_aoe_slow_drift, settings.max_aoe_drift)
         aoe_flagged = Set(f.Detector for f in flags[(n_flags + 1):end])
         partitioning && run_overview_plot(:stability_aoe_fast_shift) do
-            return plot_detector_heatmap(fast, dets, strings; run_axis..., borders, colorrange = (0, 0.5), colormap = :viridis,
+            return plot_detector_heatmap(fast, dets, strings; run_axis..., borders, ac, colorrange = (0, 0.5), colormap = :viridis,
                                          colorbarlabel = "A/E |μ − μ previous run of the cal partition| / σ at Qββ ($(settings.aoe_type))",
                                          title = title("A/E Fast Shift"))
         end
         partitioning && run_overview_plot(:stability_aoe_slow_drift) do
-            return plot_detector_heatmap(slow, dets, strings; run_axis..., borders, colorrange = (-1, 1),
+            return plot_detector_heatmap(slow, dets, strings; run_axis..., borders, ac, colorrange = (-1, 1),
                                          colorbarlabel = "A/E (μ − μ first run of the cal partition) / ⟨σ⟩ at Qββ ($(settings.aoe_type))",
                                          title = title("A/E Slow Drift"))
         end

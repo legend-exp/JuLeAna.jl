@@ -13,17 +13,18 @@ const STABILITY_PLOT_GROUPS = [:data_cleaning, :partitioning, :overview]
 """
     plot_detector_heatmap(values::AbstractMatrix, detectors::AbstractVector, strings::AbstractVector; xticks,
                           xlabel::AbstractString, colorrange, colorbarlabel::AbstractString, title::AbstractString,
-                          colormap = :RdBu, xseparators = Float64[], borders = nothing, xticklabelrotation = 0.0)
+                          colormap = :RdBu, xseparators = Float64[], borders = nothing, ac = nothing, xticklabelrotation = 0.0)
 
 Overview figure of `values[i, j]`, detector `detectors[i]` (top to bottom in the given order) in x bin `j`: a heatmap
 clipped to `colorrange`, grey where the value is not finite, light lines between detectors of different `strings` and
 at the x positions `xseparators`, and, if `borders` is given, a short black bar in row `i` at each x position in
-`borders[i]` (e.g. where the detector's partition changes). The figure has its own axis, so it does not depend on the
-current axis that other steps may change.
+`borders[i]` (e.g. where the detector's partition changes), and, if the `Bool` matrix `ac` is given, a dot in each cell
+where it is `true` (the detector has usability `ac` in that x bin), with a legend below. The figure has its own axis, so
+it does not depend on the current axis that other steps may change.
 """
 function plot_detector_heatmap(values::AbstractMatrix, detectors::AbstractVector, strings::AbstractVector; xticks,
                                xlabel::AbstractString, colorrange, colorbarlabel::AbstractString, title::AbstractString,
-                               colormap = :RdBu, xseparators = Float64[], borders = nothing, xticklabelrotation = 0.0)
+                               colormap = :RdBu, xseparators = Float64[], borders = nothing, ac = nothing, xticklabelrotation = 0.0)
     nd, nx = size(values)
     fig = Makie.Figure(size = (1600, 16nd + 300))
     ax = Makie.Axis(fig[1, 1]; title, xlabel, xticks, xticklabelrotation, yticks = (1:nd, string.(detectors)), yticklabelsize = 11,
@@ -41,6 +42,11 @@ function plot_detector_heatmap(values::AbstractMatrix, detectors::AbstractVector
     Makie.xlims!(ax, 0.5, nx + 0.5)
     Makie.ylims!(ax, nd + 0.5, 0.5)
     Makie.Colorbar(fig[2, 1], hm; label = colorbarlabel, vertical = false, flipaxis = false)
+    if !isnothing(ac) && any(ac)
+        Makie.scatter!(ax, [Makie.Point2f(j, i) for i in 1:nd, j in 1:nx if ac[i, j]]; color = :black, markersize = 6,
+                       label = "Usability ac")
+        Makie.Legend(fig[3, 1], ax; orientation = :horizontal, framevisible = false)
+    end
     Makie.current_axis!(ax)
     LegendMakie.add_watermarks!(final = true)
     return fig

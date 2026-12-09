@@ -30,7 +30,8 @@ gain (cycle means as above), the baseline σ relative to its run median, at the 
 shift in units of the run median of the baseline σ; the QC acceptance per detector (pulser events passing
 `is_single_pulse`, forced triggers without pulser passing `is_empty_trace || is_single_pulse`); and the pulser rate of
 the pulser channel. Only detectors with usability `on` are flagged (warning): a gain deviation, or a QC acceptance below
-`min_qc_acceptance_pct`. The per-detector gain plot is saved below the debug plot level only for a flagged detector.
+`min_qc_acceptance_pct`; detectors with usability `ac` are labelled `(ac)` in these figures. The per-detector gain plot
+is saved below the debug plot level only for a flagged detector.
 
 # Inputs
 - `dsp` tier (`DataTier(:jldsp)`) of the `phy` data of the run, per detector, fields `timestamp`,
@@ -370,33 +371,34 @@ function process_stability_plots_phy(processing_config, l200::LegendData, period
     rows = [first(x) => last(x).overview for x in result_stability if haskey(last(x), :overview)]
     if data_cleaning && !isempty(rows)
         rows = rows[detector_order(first.(rows))]
-        dets, strings = [first(r).detector for r in rows], [first(r).detstring for r in rows]
+        strings = [first(r).detstring for r in rows]
+        labels = [first(r).usability == :ac ? "$(first(r).detector) (ac)" : string(first(r).detector) for r in rows]
         detector_matrix(f) = permutedims(reduce(hcat, [f(last(r)) for r in rows]))
         step = cld(n_cycles, 15)
         cycle_axis = (xticks = (1:step:n_cycles, cycle_names[1:step:end]), xticklabelrotation = π / 4, xlabel = "DAQ cycle")
 
         run_overview_plot(:stability_gain_overview) do
-            return plot_detector_heatmap(detector_matrix(o -> o.gain), dets, strings; cycle_axis..., colorrange = (-2, 2),
+            return plot_detector_heatmap(detector_matrix(o -> o.gain), labels, strings; cycle_axis..., colorrange = (-2, 2),
                                          colorbarlabel = "ΔE at Qββ, detector − pulser, mean per DAQ cycle (keV)",
                                          title = get_plottitle(filekey, :geds, "Gain Stability"))
         end
         run_overview_plot(:stability_blsigma_overview) do
-            return plot_detector_heatmap(detector_matrix(o -> o.blsigma), dets, strings; cycle_axis..., colorrange = (0.8, 1.2),
+            return plot_detector_heatmap(detector_matrix(o -> o.blsigma), labels, strings; cycle_axis..., colorrange = (0.8, 1.2),
                                          colorbarlabel = "Baseline σ / run median, median per DAQ cycle",
                                          title = get_plottitle(filekey, :geds, "Baseline σ"))
         end
         # Many detectors switch between two baseline levels, so the mean is no stability measure at the info level.
         @debug_plot run_overview_plot(:stability_blmean_overview) do
-            return plot_detector_heatmap(detector_matrix(o -> o.blmean), dets, strings; cycle_axis..., colorrange = (-5, 5),
+            return plot_detector_heatmap(detector_matrix(o -> o.blmean), labels, strings; cycle_axis..., colorrange = (-5, 5),
                                          colorbarlabel = "(Baseline − run median) / run median of baseline σ, median per DAQ cycle",
                                          title = get_plottitle(filekey, :geds, "Baseline"))
         end
         run_overview_plot(:stability_qc_acceptance) do
-            x = eachindex(dets)
+            x = eachindex(labels)
             fig = Makie.Figure(size = (1600, 700))
             ax = Makie.Axis(fig[1, 1]; title = get_plottitle(filekey, :geds, "QC Acceptance"), ylabel = "QC acceptance (%)",
-                            xticks = (x, string.(dets)), xticklabelrotation = π / 2, xticklabelsize = 11, xgridvisible = false)
-            string_lines = [i + 0.5 for i in 1:(length(dets) - 1) if strings[i] != strings[i+1]]
+                            xticks = (x, labels), xticklabelrotation = π / 2, xticklabelsize = 11, xgridvisible = false)
+            string_lines = [i + 0.5 for i in 1:(length(labels) - 1) if strings[i] != strings[i+1]]
             isempty(string_lines) || Makie.vlines!(ax, string_lines; color = :grey60, linewidth = 1)
             pulser, forced = [last(r).pulser_acceptance for r in rows], [last(r).forced_acceptance for r in rows]
             Makie.scatter!(ax, x, pulser; label = "Pulser events")
