@@ -49,7 +49,8 @@ shift and the slow drift, with the uncertainties of the fit, cal partitions shad
 - `dataprod_config(l200).qc(filekey).stability_plots`: `n_ref` (number of events for the
   reference value), `n_smooth` (smoothing window of `20 * n_smooth` seconds), `Qbb`,
   `puls_detector` (the pulser channel, e.g. `PULS01ANA`) and `puls_e_type` (the `jlaux` field
-  of the pulser energy, e.g. `e_10410`), `e_type` (energy type of the FEP and FWHM); optional `aoe_type` (default
+  of the pulser energy, e.g. `e_10410`), `e_type` (energy type of the FEP and FWHM), `max_deviation_fwhm` (the band
+  of the gain plot as a fraction of the FWHM at `Qbb`); optional `aoe_type` (default
   `aoe_mwa`), `psd_cut` (default `lq_ds`), `max_fep_deviation_pct` (default 0.05), `max_psd_pull` (default 3) and
   `max_aoe_drift` (default 0.75).
 - Per analysis `cal` run of the period: `l200.par.rpars.ecal[period, run]`, `rpars.aoe[period, run]` and
@@ -60,13 +61,20 @@ shift and the slow drift, with the uncertainties of the fit, cal partitions shad
 # Outputs
 - Plots per detector and partition: `stability_time_vs_bl`, `stability_time_vs_blsigma`,
   `stability_time_vs_e10410`, `stability_e10410_hist`. If pulser-triggered events exist:
-  `stability_time_vs_e10410_trig` and `stability_pulser_rate`. If more than `n_ref` finite
-  pulser-triggered events pass `is_single_pulse`: `stability_gain_stability`. Only `stability_pulser_rate` and
-  `stability_gain_stability` are saved below the debug plot level.
+  `stability_time_vs_e10410_trig` and `stability_pulser_rate` (a gap where the detector has no events, e.g. between
+  runs). If more than `n_ref` finite pulser-triggered events pass `is_single_pulse`: `stability_gain_stability`, the
+  detector's E_10410 minus the pulser channel's, both relative to their first `n_ref` events of the same pulser setting,
+  in keV at `Qbb`, as a 2D histogram of the events with the mean per DAQ cycle, the band ±`max_deviation_fwhm` × the
+  detector's median FWHM at `Qbb` of `e_type` over the runs (`rpars.ecal`), run starts and new pulser settings marked. A
+  DAQ cycle whose median pulser-channel amplitude differs by more than 1 % from the setting's first cycle starts a new
+  setting (see [`pulser_relative_gain`](@ref)). Only `stability_pulser_rate` and `stability_gain_stability` are saved
+  below the debug plot level.
 - Overview plots (partition `<period>`, channel `geds`): category `phy` `stability_qc_acceptance_pulser`,
   `stability_qc_acceptance_forced`; category `cal` `stability_fep_position`, `stability_fwhm_qbb`,
   `stability_psd_pull_Tl208DEP`, `stability_psd_pull_Tl208SEP`, `stability_aoe_fast_shift`, `stability_aoe_slow_drift`,
-  with a dot where the detector has usability `ac` in that run; per detector `stability_aoe_detector`.
+  with a dot where the detector has usability `ac` in that run; per detector `stability_aoe_detector`. All of them are
+  saved in the folder of channel `geds` and partition `<period>` (`pplt/geds/<period>/<category>/<plot>`), the
+  per-detector ones with the detector in the file name.
 - Partition report `stability_plots_phy`, with the overview plots and the flagged detector-runs.
 
 No parameters are written.
@@ -244,7 +252,8 @@ function p_process_stability_plots_phy(processing_config, l200::LegendData, peri
                 end
             end
             overview && run_plot(:stability_pulser_rate) do
-                return LegendMakie.lplot(rate(timestamp[mask_trig], smooth_window); figsize = (900, 400), ylabel = "Pulser rate (Hz)",
+                return LegendMakie.lplot(rate_in_data(timestamp[mask_trig], timestamp, smooth_window); figsize = (900, 400),
+                                         ylabel = "Pulser rate (Hz)",
                                          title = get_plottitle(filekey_det, part, det, "Pulser Rate"))
             end
         end
@@ -253,16 +262,35 @@ function p_process_stability_plots_phy(processing_config, l200::LegendData, peri
         mask_gain = isfinite.(puls_e) .&& mask_trig .&& single_pulse
         if data_cleaning && count(mask_gain) > n_ref
             run_plot(:stability_gain_stability) do
-                pulser_gain = smooth(relative(TimeEvolution(timestamp[mask_gain], puls_e[mask_gain]), n_ref), smooth_window)
-                energy_gain = smooth(relative(TimeEvolution(timestamp[mask_gain], e10410[mask_gain]), n_ref), smooth_window)
-                pulser_gain = TimeEvolution(pulser_gain.time, pulser_gain.values .* (Qbb / 100))
-                energy_gain = TimeEvolution(energy_gain.time, energy_gain.values .* (Qbb / 100))
+                # DAQ cycles of the runs, one reference per pulser setting (the setting changes between and within runs)
+                cycle_starts = sort!([Dates.unix2datetime(fk.time.unixtime) for ri in runs_det
+                                      for fk in run_filekeys(l200, ri.period, ri.run, :phy)])
+                edges = cycle_edges(cycle_starts, TimeEvolution(timestamp[mask_gain], e10410[mask_gain]).time)
+                events, setting_starts = pulser_relative_gain(timestamp[mask_gain], e10410[mask_gain], puls_e[mask_gain], n_ref, Qbb;
+                                                              setting_edges = edges)
+                # band: the detector's median FWHM at Qbb over the runs
+                max_deviation_fwhm = qc_config.stability_plots.max_deviation_fwhm
+                e_type = Symbol(qc_config.stability_plots.e_type)
+                fwhm = map(runs_det) do ri
+                    ecal_det = get(l200.par.rpars.ecal[ri.period, ri.run], Symbol(det), PropDict())
+                    return haskey(ecal_det, e_type) ? mvalue(ustrip(u"keV", ecal_det[e_type].fwhm.qbb)) : NaN
+                end
+                threshold = any(isfinite, fwhm) ? max_deviation_fwhm * median(filter(isfinite, fwhm)) : NaN
 
-                p = LegendMakie.lplot(pulser_gain; figsize = (1000, 450), label = "Pulser", sigmas = (1,), ylabel = "ΔE (keV)",
-                                      ylims = (-8, 8), title = get_plottitle(filekey_det, part, det, "Gain Stability"))
+                p = plot_gain_events(events, smooth(events, edges), edges; label = "E_10410 − pulser", threshold,
+                                     threshold_label = "Qββ ± $(max_deviation_fwhm) FWHM", figsize = (1600, 500),
+                                     title = get_plottitle(filekey_det, part, det, "Gain Stability"))
                 ax = Makie.content(p[1, 1])
-                LegendMakie.lplot!(ax, energy_gain; color = :red, label = "E_10410", sigmas = (1,))
-                Makie.axislegend(ax; position = :rt)
+                run_starts = [Dates.unix2datetime(first(run_filekeys(l200, ri.period, ri.run, :phy)).time.unixtime) for ri in runs_det]
+                Makie.vlines!(ax.scene, Makie.convert_dim_value.(Ref(ax), 1, run_starts); color = :gray50, linewidth = 1,
+                              dim_conversions = Makie.DimConversions())
+                isempty(setting_starts) ||
+                    Makie.vlines!(ax.scene, Makie.convert_dim_value.(Ref(ax), 1, setting_starts); color = :darkorange, linewidth = 2,
+                                  label = "New pulser reference", dim_conversions = Makie.DimConversions())
+                run_labels = allequal(runs_det.period) ? string.(runs_det.run) : string.(runs_det.period, "-", runs_det.run)
+                ax.xticks = (run_starts, run_labels)
+                ax.xlabel = "Run"
+                Makie.axislegend(ax; position = :rt, unique = true, backgroundcolor = (:white, 0.8))
                 return p
             end
         elseif data_cleaning
@@ -287,10 +315,14 @@ function p_process_stability_plots_phy(processing_config, l200::LegendData, peri
     flags = NamedTuple{(:Detector, :Run, :Plot, :Value),Tuple{Symbol,Symbol,Symbol,Float64}}[]
     rinfo_cal = runinfo(l200, period) |> filterby(@pf $cal.is_analysis_run)
     period_part = Symbol(string(period))
+    # All period figures go to the `geds` folder of the period (the layout of LegendDataManagement for channel `geds` and
+    # partition `<period>`); a per-detector figure has its detector in the file name.
     function run_overview_plot(make_plot::Function, plot_name::Symbol, ch = :geds; filekey = first(rinfo_cal).cal.startkey)
         status, message = try
             @process_step "$plot_name plot" begin
-                save_plot(make_plot(), l200, period_part, filekey, ch, plot_name)
+                file = joinpath(l200.tier[:jlplt], "pplt", "geds", string(period_part), string(filekey.category), string(plot_name),
+                                "$(filekey.setup)-$(period_part)-$(filekey.category)-$(ch)-$(plot_name).png")
+                save_plot(make_plot(), file)
             end
             ProcessStatus(1), ""
         catch e

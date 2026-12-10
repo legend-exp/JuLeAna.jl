@@ -10,10 +10,12 @@ const PLOT_FORMATS = ScopedValue{Vector{Symbol}}([:png])
 
 """
     save_plot(fig::Makie.Figure, l200::LegendData, args...; cleanup::Bool = true)
+    save_plot(fig::Makie.Figure, file::AbstractString; cleanup::Bool = true)
 
 Save `fig` at the plot path that `savelfig` of LegendDataManagement builds from `l200` and
 `args`, e.g. `save_plot(fig, l200, filekey, det, :fwhm)` or
-`save_plot(fig, l200, partition, filekey, det, :fwhm)`. The figure is written in each of the
+`save_plot(fig, l200, partition, filekey, det, :fwhm)`, or at the PNG path `file` (its folder
+is created if necessary). The figure is written in each of the
 `plot_formats` of the processing config (see [`ProcessingConfig`](@ref)): `png`, and `jls`,
 the figure serialized with `Serialization` next to the PNG under the same name. A `jls` file
 can be read only with the same package versions and holds the whole Makie theme, several
@@ -24,12 +26,15 @@ it cannot be shown or saved again. `cleanup = false` keeps it, e.g. to add it to
 afterwards; the caller then empties it with `empty!(fig)` when done.
 """
 function save_plot(fig::Makie.Figure, l200::LegendData, args...; cleanup::Bool = true)
+    savelfig((fig, file) -> save_plot(fig, file; cleanup), fig, l200, args...)
+    return nothing
+end
+function save_plot(fig::Makie.Figure, file::AbstractString; cleanup::Bool = true)
     formats = PLOT_FORMATS[]
-    savelfig(fig, l200, args...) do fig, file
-        :jls in formats && serialize(first(splitext(file)) * ".jls", fig)
-        :png in formats && LegendMakie.lsavefig(fig, file; cleanup = false)
-        return cleanup && empty!(fig)
-    end
+    mkpath(dirname(file))
+    :jls in formats && serialize(first(splitext(file)) * ".jls", fig)
+    :png in formats && LegendMakie.lsavefig(fig, file; cleanup = false)
+    cleanup && empty!(fig)
     return nothing
 end
 

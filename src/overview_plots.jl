@@ -118,6 +118,110 @@ function plot_detector_lines(values::AbstractMatrix, detectors::AbstractVector, 
 end
 
 """
+    cycle_edges(cycle_starts::AbstractVector{DateTime}, time::AbstractVector{DateTime})
+
+Window edges per DAQ cycle for the sorted event times `time`: each window runs from its cycle start (`cycle_starts`,
+sorted) to just after the last event of the cycle, so that a data gap after a cycle stays empty.
+"""
+function cycle_edges(cycle_starts::AbstractVector{DateTime}, time::AbstractVector{DateTime})
+    cycle = searchsortedlast.(Ref(cycle_starts), time)
+    return sort(unique(vcat(cycle_starts, time[searchsortedlast.(Ref(cycle), unique(cycle))] .+ Millisecond(1))))
+end
+
+"""
+    pulser_relative_gain(time, e_det, e_puls, n_ref::Integer, Qbb::Real; setting_edges = nothing)
+
+The gain of a detector relative to the pulser channel per pulser event: the detector energy `e_det` minus the pulser
+channel's `e_puls`, each relative to its mean over the first `n_ref` events, in keV at `Qbb`, as a `TimeEvolution` over
+the sorted `time`. Returns it with the start times of the pulser settings after the first.
+
+Without `setting_edges` all events share one reference. With the window edges `setting_edges` (e.g. from
+[`cycle_edges`](@ref)), each window with at least `n_ref ÷ 10` events whose median `e_puls` differs by more than 1 % from
+the window that started the current pulser setting starts a new setting, with its own reference (its first `n_ref`
+events, or all of them if it has fewer): the detector and the pulser channel do not change by the same fraction when the
+pulser amplitude is changed.
+"""
+function pulser_relative_gain(time::AbstractVector, e_det::AbstractVector, e_puls::AbstractVector, n_ref::Integer, Qbb::Real;
+                              setting_edges = nothing)
+    t = TimeEvolution(time, e_det).time
+    starts = [firstindex(t)]
+    if !isnothing(setting_edges)
+        reference = NaN
+        for (a, b) in zip(setting_edges[begin:(end - 1)], setting_edges[(begin + 1):end])
+            idxs = searchsortedfirst(t, a):(searchsortedfirst(t, b) - 1)
+            length(idxs) >= n_ref ÷ 10 || continue
+            level = median(view(e_puls, idxs))
+            if isnan(reference)
+                reference = level
+            elseif abs(level / reference - 1) > 0.01
+                push!(starts, first(idxs))
+                reference = level
+            end
+        end
+    end
+    values = mapreduce(vcat, starts, vcat(starts[(begin + 1):end] .- 1, lastindex(t))) do first_event, last_event
+        r = first_event:last_event
+        det_rel = relative(TimeEvolution(t[r], e_det[r]), min(n_ref, length(r)))
+        puls_rel = relative(TimeEvolution(t[r], e_puls[r]), min(n_ref, length(r)))
+        return (det_rel.values .- puls_rel.values) .* (Qbb / 100)
+    end
+    return TimeEvolution(t, values), t[starts[(begin + 1):end]]
+end
+
+"""
+    plot_gain_events(events::TimeEvolution, gain::TimeEvolution, edges; label, title, threshold = NaN,
+                     threshold_label = "", figsize = (1000, 450))
+
+Gain figure: a 2D histogram of the single events `events` (ΔE in keV, −12 to 12 keV in 0.5 keV bins) in the time windows
+between `edges`, behind their window means `gain` (markers labelled `label`, joined by a line that breaks where no event
+comes for more than 10 minutes), and the band ±`threshold` (keV) labelled `threshold_label` unless `threshold` is `NaN`.
+The caller adds the time ticks and the legend.
+"""
+function plot_gain_events(events::TimeEvolution, gain::TimeEvolution, edges; label, title, threshold = NaN, threshold_label = "",
+                          figsize = (1000, 450))
+    gaps = findall(diff(events.time) .> Dates.Minute(10))
+    gap_times = events.time[gaps] .+ (events.time[gaps .+ 1] .- events.time[gaps]) .÷ 2
+    order = sortperm(vcat(gain.time, gap_times))
+    gain = TimeEvolution(vcat(gain.time, gap_times)[order], vcat(gain.values, fill(oftype(first(gain.values), NaN), length(gaps)))[order])
+    p = LegendMakie.lplot(gain; figsize, plot = Makie.scatterlines!, markersize = 6, color = :cyan, label, uncertainty_style = :none,
+                          ylabel = "ΔE (keV)", ylims = (-12, 12), title)
+    ax = Makie.content(p[1, 1])
+    time_edges = Makie.convert_dim_value.(Ref(ax), 1, edges)
+    e_edges = -12:0.5:12
+    hist = fit(Histogram, (Makie.convert_dim_value.(Ref(ax), 1, events.time), events.values), (time_edges, e_edges))
+    hm = Makie.heatmap!(ax.scene, time_edges, e_edges, replace(float.(hist.weights), 0 => NaN); colormap = Makie.Reverse(:magma),
+                        dim_conversions = Makie.DimConversions())
+    Makie.translate!(hm, 0, 0, -2)
+    Makie.Colorbar(p[1, 2], hm; label = "Pulser events")
+    isnan(threshold) || Makie.hlines!(ax, [-threshold, threshold]; color = :blue, label = threshold_label)
+    return p
+end
+
+"""
+    rate_in_data(times, all_times, Δt)
+
+Rate in Hz of the sorted `times` (unitful unix times) over windows of width `Δt` (unitful) that lie inside the data:
+`all_times` (sorted, e.g. every event of the detector) is split into blocks where no event comes for more than `Δt / 2`
+(between runs, or DAQ cycles with a gap), and each block is covered by consecutive whole windows from its first event.
+Returns a `TimeEvolution` with a sample at each window center (Poisson uncertainty) and a `NaN` after each block, so that
+a plot leaves a gap between blocks; a window inside a block without any of `times` keeps its zero rate.
+"""
+function rate_in_data(times::AbstractVector, all_times::AbstractVector, Δt)
+    t = TimeEvolution(times, times).time
+    t_all = TimeEvolution(all_times, all_times).time
+    width = Dates.Millisecond(round(Int, ustrip(u"ms", Δt)))
+    breaks = findall(diff(t_all) .> width ÷ 2)
+    centers, counts = DateTime[], Float64[]
+    for (first_event, last_event) in zip(vcat(firstindex(t_all), breaks .+ 1), vcat(breaks, lastindex(t_all)))
+        starts = t_all[first_event]:width:(t_all[last_event] - width)
+        isempty(starts) && continue
+        append!(centers, starts .+ width ÷ 2, [t_all[last_event] + Dates.Millisecond(1)])
+        append!(counts, [searchsortedfirst(t, s + width) - searchsortedfirst(t, s) for s in starts], [NaN])
+    end
+    return TimeEvolution(centers, uconvert.(u"Hz", Measurements.measurement.(counts, sqrt.(counts)) ./ Δt))
+end
+
+"""
     detector_order(chinfo_rows)
 
 Permutation that orders channel-info rows by string and position, the detector order of the overview figures.

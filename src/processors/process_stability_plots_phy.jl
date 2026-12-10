@@ -126,30 +126,10 @@ function process_stability_plots_phy(processing_config, l200::LegendData, period
         ax.xticklabelrotation = π / 4
         return ax.xlabel = "DAQ cycle"
     end
-    # Windows per DAQ cycle, each from the cycle start to its last event, so that a data gap after a cycle stays empty.
-    function cycle_edges(time)
-        cycle = searchsortedlast.(Ref(cycle_starts), time)
-        return sort(unique(vcat(cycle_starts, time[searchsortedlast.(Ref(cycle), unique(cycle))] .+ Millisecond(1))))
-    end
-    # Gain plot: 2D histogram of the single events (`events`, ΔE in keV) in the windows `edges`, behind their means `gain`
-    # (markers joined by a line that breaks where no event comes for more than 10 minutes).
+    # Gain plot (`plot_gain_events`) with the DAQ cycles as time ticks.
     function plot_gain(events, gain, edges, label, title; threshold = NaN)
-        gaps = findall(diff(events.time) .> Dates.Minute(10))
-        gap_times = events.time[gaps] .+ (events.time[gaps .+ 1] .- events.time[gaps]) .÷ 2
-        order = sortperm(vcat(gain.time, gap_times))
-        gain = TimeEvolution(vcat(gain.time, gap_times)[order],
-                             vcat(gain.values, fill(oftype(first(gain.values), NaN), length(gaps)))[order])
-        p = LegendMakie.lplot(gain; figsize = (1000, 450), plot = Makie.scatterlines!, markersize = 6, color = :cyan, label,
-                              uncertainty_style = :none, ylabel = "ΔE (keV)", ylims = (-12, 12), title)
+        p = plot_gain_events(events, gain, edges; label, title, threshold, threshold_label = "Qββ ± $(max_deviation_fwhm) FWHM")
         ax = Makie.content(p[1, 1])
-        time_edges = Makie.convert_dim_value.(Ref(ax), 1, edges)
-        e_edges = -12:0.5:12
-        hist = fit(Histogram, (Makie.convert_dim_value.(Ref(ax), 1, events.time), events.values), (time_edges, e_edges))
-        hm = Makie.heatmap!(ax.scene, time_edges, e_edges, replace(float.(hist.weights), 0 => NaN); colormap = Makie.Reverse(:magma),
-                            dim_conversions = Makie.DimConversions())
-        Makie.translate!(hm, 0, 0, -2)
-        Makie.Colorbar(p[1, 2], hm; label = "Pulser events")
-        isnan(threshold) || Makie.hlines!(ax, [-threshold, threshold]; color = :blue, label = "Qββ ± $(max_deviation_fwhm) FWHM")
         mark_cycles!(ax)
         Makie.axislegend(ax; position = :rt, unique = true, backgroundcolor = (:white, 0.8))
         return p
@@ -286,7 +266,8 @@ function process_stability_plots_phy(processing_config, l200::LegendData, period
             end
             overview && @debug_plot begin
                 run_plot(:stability_pulser_rate) do
-                    LegendMakie.lplot(rate(timestamp[mask_trig], smooth_window); figsize = (900, 400), ylabel = "Pulser rate (Hz)",
+                    LegendMakie.lplot(rate_in_data(timestamp[mask_trig], timestamp, smooth_window); figsize = (900, 400),
+                                      ylabel = "Pulser rate (Hz)",
                                       title = get_plottitle(filekey, det, "Pulser Rate"))
                 end
             end
@@ -296,11 +277,8 @@ function process_stability_plots_phy(processing_config, l200::LegendData, period
         mask_gain = isfinite.(puls_e) .&& mask_trig .&& single_pulse
         if data_cleaning && count(mask_gain) > n_ref
             # The detector relative to the pulser channel, so that a change of the pulser amplitude cancels.
-            t_gain = timestamp[mask_gain]
-            det_rel = relative(TimeEvolution(t_gain, e10410[mask_gain]), n_ref)
-            puls_rel = relative(TimeEvolution(t_gain, puls_e[mask_gain]), n_ref)
-            events = TimeEvolution(t_gain, (det_rel.values .- puls_rel.values) .* (Qbb / 100))
-            edges = cycle_edges(events.time)
+            events, _ = pulser_relative_gain(timestamp[mask_gain], e10410[mask_gain], puls_e[mask_gain], n_ref, Qbb)
+            edges = cycle_edges(cycle_starts, events.time)
             gain = smooth(events, edges)
             n_events = smooth(events, edges, length).values
             ecal_det = get(ecal_pars, Symbol(det), PropDict())
@@ -414,7 +392,7 @@ function process_stability_plots_phy(processing_config, l200::LegendData, period
         count(mask) > n_ref || throw(ArgumentError("only $(count(mask)) in-time pulser events, need more than $n_ref"))
         rel = relative(TimeEvolution(puls.timestamp[mask], puls_e[mask]), n_ref)
         events = TimeEvolution(rel.time, rel.values .* (Qbb / 100))
-        edges = cycle_edges(events.time)
+        edges = cycle_edges(cycle_starts, events.time)
         return plot_gain(events, smooth(events, edges), edges, "Pulser", get_plottitle(filekey, det_puls, "Pulser Gain Stability"))
     end
     pulser_livetime = NaN

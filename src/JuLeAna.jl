@@ -41,7 +41,7 @@ using LegendDSP: LegendDSP, DSPConfig, dplms_default_grid, dsp_decay_times, dsp_
                  dsp_flt_optimization_prepare, dsp_icpc_compressed, dsp_pmts,
                  dsp_qc_flt_optimization_compressed, dsp_qdrift_flt_optimization, dsp_sipm_compressed,
                  realized_flattop
-using LegendEventAnalysis: LegendEventAnalysis, TimeEvolution, calibrate_all, flag_coincidences, rate, relative,
+using LegendEventAnalysis: LegendEventAnalysis, TimeEvolution, calibrate_all, flag_coincidences, relative,
                            smooth
 using LegendHDF5IO: LegendHDF5IO, delete_entry!, lh5open
 import LegendMakie
