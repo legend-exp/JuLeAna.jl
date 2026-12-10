@@ -13,21 +13,26 @@ const STABILITY_PLOT_GROUPS = [:data_cleaning, :partitioning, :overview]
 """
     plot_detector_heatmap(values::AbstractMatrix, detectors::AbstractVector, strings::AbstractVector; xticks,
                           xlabel::AbstractString, colorrange, colorbarlabel::AbstractString, title::AbstractString,
-                          colormap = :RdBu, xseparators = Float64[], borders = nothing, ac = nothing, xticklabelrotation = 0.0)
+                          colormap = :RdBu, xseparators = Float64[], borders = nothing, ac = nothing, xticklabelrotation = 0.0,
+                          top_xticks = nothing)
 
 Overview figure of `values[i, j]`, detector `detectors[i]` (top to bottom in the given order) in x bin `j`: a heatmap
 clipped to `colorrange`, grey where the value is not finite, light lines between detectors of different `strings` and
 at the x positions `xseparators`, and, if `borders` is given, a short black bar in row `i` at each x position in
 `borders[i]` (e.g. where the detector's partition changes), and, if the `Bool` matrix `ac` is given, a dot in each cell
-where it is `true` (the detector has usability `ac` in that x bin), with a legend below. The figure has its own axis, so
+where it is `true` (the detector has usability `ac` in that x bin), with a legend below. With `top_xticks` (positions and
+labels, as `xticks`), a second x axis on top labels groups of x bins, e.g. the halves of two matrices side by side. The figure has its own axis, so
 it does not depend on the current axis that other steps may change.
 """
 function plot_detector_heatmap(values::AbstractMatrix, detectors::AbstractVector, strings::AbstractVector; xticks,
                                xlabel::AbstractString, colorrange, colorbarlabel::AbstractString, title::AbstractString,
-                               colormap = :RdBu, xseparators = Float64[], borders = nothing, ac = nothing, xticklabelrotation = 0.0)
+                               colormap = :RdBu, xseparators = Float64[], borders = nothing, ac = nothing, xticklabelrotation = 0.0,
+                               top_xticks = nothing)
     nd, nx = size(values)
     fig = Makie.Figure(size = (1600, 16nd + 300))
-    ax = Makie.Axis(fig[1, 1]; title, xlabel, xticks, xticklabelrotation, yticks = (1:nd, string.(detectors)), yticklabelsize = 11,
+    # with a top axis the title goes there, above its tick labels
+    ax = Makie.Axis(fig[1, 1]; title = isnothing(top_xticks) ? title : "", xlabel, xticks, xticklabelrotation,
+                    yticks = (1:nd, string.(detectors)), yticklabelsize = 11,
                     xgridvisible = false, ygridvisible = false)
     cmap = Makie.to_colormap(colormap)
     hm = Makie.heatmap!(ax, 0.5:1:(nx + 0.5), 0.5:1:(nd + 0.5), permutedims(values); colormap, colorrange, nan_color = :grey85,
@@ -41,6 +46,13 @@ function plot_detector_heatmap(values::AbstractMatrix, detectors::AbstractVector
     end
     Makie.xlims!(ax, 0.5, nx + 0.5)
     Makie.ylims!(ax, nd + 0.5, 0.5)
+    if !isnothing(top_xticks)
+        ax_top = Makie.Axis(fig[1, 1]; title, xaxisposition = :top, xticks = top_xticks, xticksvisible = false, xgridvisible = false,
+                            ygridvisible = false)
+        Makie.hidespines!(ax_top)
+        Makie.hideydecorations!(ax_top)
+        Makie.xlims!(ax_top, 0.5, nx + 0.5)
+    end
     Makie.Colorbar(fig[2, 1], hm; label = colorbarlabel, vertical = false, flipaxis = false)
     if !isnothing(ac) && any(ac)
         Makie.scatter!(ax, [Makie.Point2f(j, i) for i in 1:nd, j in 1:nx if ac[i, j]]; color = :black, markersize = 6,

@@ -10,8 +10,7 @@ detector's partition are shown together. Each plot is made and logged separately
 plot does not stop the others.
 
 Plot groups (keyword `plot_groups`, see [`STABILITY_PLOT_GROUPS`](@ref)):
-- `data_cleaning`: `stability_gain_stability` per detector and partition, `stability_qc_acceptance_pulser` and
-  `stability_qc_acceptance_forced`;
+- `data_cleaning`: `stability_gain_stability` per detector and partition, `stability_qc_acceptance`;
 - `partitioning`: `stability_fep_position`, `stability_psd_pull_Tl208DEP`, `stability_psd_pull_Tl208SEP`,
   `stability_aoe_fast_shift`, `stability_aoe_slow_drift`, `stability_aoe_detector`, with their flags;
 - `overview`: `stability_fwhm_qbb` and the per-detector plots of the raw quantities (`stability_time_vs_*`,
@@ -21,8 +20,9 @@ The data of the partitions are read only for `data_cleaning` or `overview`, the 
 
 QC acceptance per detector and `phy` run of the processed detector-partitions, as in `process_stability_plots_phy`
 (pulser events passing `is_single_pulse`, forced triggers without pulser passing `is_empty_trace || is_single_pulse`),
-as a heatmap of detectors (by string and position) against runs, viridis from 96.5 to 100 % (lower values in the
-lowest colour, grey where the detector has no data in the run); no flag here.
+in one heatmap of detectors (by string and position) against runs, pulser events on the left and forced triggers on the
+right, viridis from 96.5 to 100 % (lower values in the lowest colour, grey where the detector has no data in the run); no
+flag here.
 
 Overview figures of the period from the calibration parameters of its analysis `cal` runs (one panel per string, a line
 per detector over the runs, broken where the detector's cal partition changes, built once on their own axes):
@@ -70,8 +70,8 @@ shift and the slow drift, with the uncertainties of the fit, cal partitions shad
   DAQ cycle whose median pulser-channel amplitude differs by more than 1 % from the setting's first cycle starts a new
   setting (see [`pulser_relative_gain`](@ref)). Only `stability_pulser_rate` and `stability_gain_stability` are saved
   below the debug plot level.
-- Overview plots (partition `<period>`, channel `geds`): category `phy` `stability_qc_acceptance_pulser`,
-  `stability_qc_acceptance_forced`; category `cal` `stability_fep_position`, `stability_fwhm_qbb`,
+- Overview plots (partition `<period>`, channel `geds`): category `phy` `stability_qc_acceptance`;
+  category `cal` `stability_fep_position`, `stability_fwhm_qbb`,
   `stability_psd_pull_Tl208DEP`, `stability_psd_pull_Tl208SEP`, `stability_aoe_fast_shift`, `stability_aoe_slow_drift`,
   with a dot where the detector has usability `ac` in that run; per detector `stability_aoe_detector`. All of them are
   saved in the folder of channel `geds` and partition `<period>` (`pplt/geds/<period>/<category>/<plot>`), the
@@ -345,14 +345,14 @@ function p_process_stability_plots_phy(processing_config, l200::LegendData, peri
             i, j = findfirst(==(c.detector), acc_dets), findfirst(==((a.period, a.run)), acc_runs)
             pulser_acc[i, j], forced_acc[i, j] = a.pulser, a.forced
         end
-        acc_axis = (xticks = (eachindex(acc_runs), ["$p-$r" for (p, r) in acc_runs]), xticklabelrotation = π / 4, xlabel = "Run")
-        for (plot_name, values, events) in ((:stability_qc_acceptance_pulser, pulser_acc, "Pulser Events"),
-                                            (:stability_qc_acceptance_forced, forced_acc, "Forced Triggers"))
-            run_overview_plot(plot_name; filekey) do
-                return plot_detector_heatmap(values, acc_dets, [acc_chinfo[d].detstring for d in acc_dets]; acc_axis...,
-                                             colormap = :viridis, colorrange = (96.5, 100.0), colorbarlabel = "QC acceptance (%)",
-                                             title = get_plottitle(filekey, period_part, :geds, "QC Acceptance of $events"))
-            end
+        nr = length(acc_runs)
+        run_labels = ["$p-$r" for (p, r) in acc_runs]
+        run_overview_plot(:stability_qc_acceptance; filekey) do
+            return plot_detector_heatmap(hcat(pulser_acc, forced_acc), acc_dets, [acc_chinfo[d].detstring for d in acc_dets];
+                                         xticks = (1:2nr, vcat(run_labels, run_labels)), xticklabelrotation = π / 4, xlabel = "Run",
+                                         xseparators = [nr + 0.5], top_xticks = ([(nr + 1) / 2, nr + (nr + 1) / 2], ["Pulser events", "Forced triggers"]),
+                                         colormap = :viridis, colorrange = (96.5, 100.0), colorbarlabel = "QC acceptance (%)",
+                                         title = get_plottitle(filekey, period_part, :geds, "QC Acceptance"))
         end
     end
 
