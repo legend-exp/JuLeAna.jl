@@ -21,7 +21,8 @@ The data of the partitions are read only for `data_cleaning` or `overview`, the 
 
 QC acceptance per detector and `phy` run of the processed detector-partitions, as in `process_stability_plots_phy`
 (pulser events passing `is_single_pulse`, forced triggers without pulser passing `is_empty_trace || is_single_pulse`),
-one panel per string with a line per detector and the line `min_qc_acceptance_pct` (no flag here).
+as a heatmap of detectors (by string and position) against runs, viridis from 96.5 to 100 % (lower values in the
+lowest colour, grey where the detector has no data in the run); no flag here.
 
 Overview figures of the period from the calibration parameters of its analysis `cal` runs (one panel per string, a line
 per detector over the runs, broken where the detector's cal partition changes, built once on their own axes):
@@ -344,15 +345,13 @@ function p_process_stability_plots_phy(processing_config, l200::LegendData, peri
             i, j = findfirst(==(c.detector), acc_dets), findfirst(==((a.period, a.run)), acc_runs)
             pulser_acc[i, j], forced_acc[i, j] = a.pulser, a.forced
         end
-        min_qc_acceptance = get(dataprod_config(l200).qc(filekey).stability_plots, :min_qc_acceptance_pct, 99.0)
         acc_axis = (xticks = (eachindex(acc_runs), ["$p-$r" for (p, r) in acc_runs]), xticklabelrotation = π / 4, xlabel = "Run")
         for (plot_name, values, events) in ((:stability_qc_acceptance_pulser, pulser_acc, "Pulser Events"),
                                             (:stability_qc_acceptance_forced, forced_acc, "Forced Triggers"))
             run_overview_plot(plot_name; filekey) do
-                return plot_detector_lines(values, acc_dets, [acc_chinfo[d].detstring for d in acc_dets]; acc_axis...,
-                                           limits = [min_qc_acceptance], limitlabel = "Run-wise flag limit", ylims = (96, 100.2),
-                                           ylabel = "QC acceptance (%)",
-                                           title = get_plottitle(filekey, period_part, :geds, "QC Acceptance of $events"))
+                return plot_detector_heatmap(values, acc_dets, [acc_chinfo[d].detstring for d in acc_dets]; acc_axis...,
+                                             colormap = :viridis, colorrange = (96.5, 100.0), colorbarlabel = "QC acceptance (%)",
+                                             title = get_plottitle(filekey, period_part, :geds, "QC Acceptance of $events"))
             end
         end
     end
