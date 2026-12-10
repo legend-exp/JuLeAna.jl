@@ -315,7 +315,11 @@ function process_stability_plots_phy(processing_config, l200::LegendData, period
             status == process_warning && @warn "$det ($ch): $message"
             log_info_dict[:stability_gain_check] = log_nt((det, usability, psd_usability, status, :stability_gain_check, message))
         elseif data_cleaning
-            @warn "Not enough pulser statistics for gain plot: $det"
+            message = "Not checked: $(count(mask_gain)) single-pulse pulser events (need more than $n_ref)"
+            @warn "$det ($ch): $message"
+            log_info_dict[:stability_gain_check] = log_nt((det, usability, psd_usability,
+                                                           ifelse(chinfo_det.usability == :on, process_warning, ProcessStatus(1)),
+                                                           :stability_gain_check, message))
         end
 
         return (processed = processed_dict, log = log_info_dict,
