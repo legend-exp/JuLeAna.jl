@@ -130,6 +130,35 @@ function plot_detector_lines(values::AbstractMatrix, detectors::AbstractVector, 
 end
 
 """
+    heatmap_edges(x::AbstractVector{<:Real}, ylims::Tuple{Real,Real}; n_bins = 600)
+
+Bin edges for a heatmap of a quantity against `x`: `n_bins` bins over the range of `x` and over `ylims`, or `(n_x, n_y)`
+bins. Binning only the shown range keeps its resolution however far outliers reach; values outside `ylims` are not filled.
+"""
+function heatmap_edges(x::AbstractVector{<:Real}, ylims::Tuple{Real,Real}; n_bins::Union{Integer,NTuple{2,Integer}} = 600)
+    n_x, n_y = n_bins isa Integer ? (n_bins, n_bins) : n_bins
+    lo, hi = extrema(x)
+    # The last bin is open at the top: move its edge past the largest value, also when all values are equal.
+    x_edges = range(lo, lo + max(hi - lo, 1) * (1 + 1e-6); length = n_x + 1)
+    return (x_edges, range(ylims...; length = n_y + 1))
+end
+
+"""
+    pulser_heatmap_ylims(e::AbstractVector{<:Real}; p::Real = 0.005, min_rel_width::Real = 0.002)
+
+Range of a pulser energy axis: the `p` to `1 - p` quantiles of `e` (at least `min_rel_width` of the median apart), so that
+a few pile-up pulser events far off the pulser line do not set the range, while several pulser settings or a gain step
+that each hold more than a fraction `p` of the events stay inside. Each side is padded by half the quantile width for a
+single pulser line, by at most 5 % of the median when several settings spread the events, and by at least 5 % of the width.
+"""
+function pulser_heatmap_ylims(e::AbstractVector{<:Real}; p::Real = 0.005, min_rel_width::Real = 0.002)
+    lo, hi = quantile(e, (p, 1 - p))
+    width = max(hi - lo, min_rel_width * abs(median(e)))
+    pad = max(width / 20, min(width / 2, abs(median(e)) / 20))
+    return (lo - pad, hi + pad)
+end
+
+"""
     cycle_edges(cycle_starts::AbstractVector{DateTime}, time::AbstractVector{DateTime})
 
 Window edges per DAQ cycle for the sorted event times `time`: each window runs from its cycle start (`cycle_starts`,

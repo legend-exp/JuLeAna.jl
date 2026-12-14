@@ -214,25 +214,25 @@ function p_process_stability_plots_phy(processing_config, l200::LegendData, peri
             end
         end
 
-        heatmap_kwargs = (bins = 600, figsize = (900, 600), xlabel = "Time (s)", colormap = :viridis, colorbarlabel = "Counts")
+        heatmap_kwargs = (figsize = (900, 600), xlabel = "Time (s)", colormap = :viridis, colorbarlabel = "Counts")
 
         overview && @debug_plot begin
             run_plot(:stability_time_vs_bl) do
-                LegendMakie.lhist(time_s, bl_f; heatmap_kwargs..., ylabel = "Baseline (ADC)",
+                LegendMakie.lhist(time_s, bl_f; heatmap_kwargs..., bins = 600, ylabel = "Baseline (ADC)",
                                   title = get_plottitle(filekey_det, part, det, "Time vs Baseline"))
             end
         end
 
         overview && @debug_plot begin
             run_plot(:stability_time_vs_blsigma) do
-                LegendMakie.lhist(time_s, σbl; heatmap_kwargs..., ylabel = "Baseline σ (ADC)", ylims = (0.0, 1000.0),
+                LegendMakie.lhist(time_s, σbl; heatmap_kwargs..., bins = heatmap_edges(time_s, (0.0, 1000.0)), ylabel = "Baseline σ (ADC)",
                                   title = get_plottitle(filekey_det, part, det, "Time vs Baseline σ"))
             end
         end
 
         overview && @debug_plot begin
             run_plot(:stability_time_vs_e10410) do
-                LegendMakie.lhist(time_s, e10410; heatmap_kwargs..., ylabel = "E_10410 (ADC)", ylims = (0.0, 1e5),
+                LegendMakie.lhist(time_s, e10410; heatmap_kwargs..., bins = heatmap_edges(time_s, (0.0, 1e5)), ylabel = "E_10410 (ADC)",
                                   title = get_plottitle(filekey_det, part, det, "Time vs E_10410"))
             end
         end
@@ -248,8 +248,12 @@ function p_process_stability_plots_phy(processing_config, l200::LegendData, peri
         if any(mask_trig)
             overview && @debug_plot begin
                 run_plot(:stability_time_vs_e10410_trig) do
-                    LegendMakie.lhist(time_s[mask_trig], e10410[mask_trig]; heatmap_kwargs..., ylabel = "E_10410 (ADC)",
-                                      title = get_plottitle(filekey_det, part, det, "Time vs E_10410 (Pulser-Triggered)"))
+                    # Pile-up pulser events far below the pulser line stay outside the range; fewer bins for the few events.
+                    t_trig, e_trig = time_s[mask_trig], e10410[mask_trig]
+                    LegendMakie.lhist(t_trig, e_trig; heatmap_kwargs...,
+                                      bins = heatmap_edges(t_trig, pulser_heatmap_ylims(e_trig); n_bins = (200, 100)),
+                                      ylabel = "E_10410 (ADC)",
+                                      title = get_plottitle(filekey_det, part, det, "Pulser E_10410"))
                 end
             end
             overview && run_plot(:stability_pulser_rate) do
