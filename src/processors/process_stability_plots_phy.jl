@@ -24,10 +24,10 @@ events. The gain plots mark the DAQ cycles of the run (dotted borders, cycle nam
 labels). Each plot is made and logged separately; a failing plot does not stop the others.
 
 Overview figures of all detectors (built once after the per-detector step on their own axes): the gain (cycle means as
-above in units of the detector's threshold, detector × DAQ cycle, blue to green within it and red beyond; grey without
-FWHM), the baseline σ (median per DAQ cycle in ADC, one panel per string, a line per detector) and the QC acceptance per
-detector (pulser events passing `is_single_pulse`, forced triggers without pulser passing
-`is_empty_trace || is_single_pulse`). Only detectors with usability `on` are flagged (warning): a gain deviation, or a
+above in units of the detector's threshold, detector × DAQ cycle, blue to green within it and red beyond; grey for a
+detector without FWHM; in keV at `Qbb` if no detector of the run has one, e.g. without an energy calibration), the
+baseline σ (median per DAQ cycle in ADC, one panel per string, a line per detector) and the QC acceptance per detector
+(pulser events passing `is_single_pulse`, forced triggers without pulser passing `is_empty_trace || is_single_pulse`). Only detectors with usability `on` are flagged (warning): a gain deviation, or a
 QC acceptance below `min_qc_acceptance_pct`; detectors with usability `ac` are labelled `(ac)` in these figures. The
 per-detector gain plot is saved below the debug plot level only for a flagged detector.
 
@@ -45,7 +45,7 @@ per-detector gain plot is saved below the debug plot level only for a flagged de
   `max_deviation_fwhm` (the warning threshold as a fraction of the FWHM at `Qbb`); optional
   `min_qc_acceptance_pct` (default 99).
 - `l200.par.rpars.ecal[period, run]`: the FWHM at `Qbb` of `e_type` per detector; without it the
-  detector is not checked and its row in `stability_gain_overview` is grey.
+  detector is not checked and its row in `stability_gain_overview` is grey (in keV if no detector has one).
 
 # Outputs
 - Plots per detector, at the debug plot level: `stability_time_vs_bl`, `stability_time_vs_blsigma`,
@@ -321,7 +321,7 @@ function process_stability_plots_phy(processing_config, l200::LegendData, period
         end
 
         return (processed = processed_dict, log = log_info_dict,
-                overview = (gain = gain_cycle ./ max_deviation, blsigma = blsigma_cycle, pulser_acceptance, forced_acceptance))
+                overview = (gain = gain_cycle, max_deviation, blsigma = blsigma_cycle, pulser_acceptance, forced_acceptance))
     end
 
     result_stability = parallel(det_stability_plots, chinfo, log_nt; timeout = timeout, retry = false,
@@ -355,9 +355,12 @@ function process_stability_plots_phy(processing_config, l200::LegendData, period
         cycle_axis = (xticks = (1:step:n_cycles, cycle_names[1:step:end]), xticklabelrotation = π / 4, xlabel = "DAQ cycle")
 
         run_overview_plot(:stability_gain_overview) do
-            return plot_detector_heatmap(detector_matrix(o -> o.gain), labels, strings; cycle_axis..., colorrange = (-3, 3),
-                                         colormap = THRESHOLD_COLORMAP,
-                                         colorbarlabel = "ΔE at Qββ / ($(max_deviation_fwhm) FWHM at Qββ), detector − pulser, mean per DAQ cycle",
+            # in units of the threshold; in keV, with colours that do not suggest one, if no detector has an FWHM
+            in_keV = all(r -> isnan(last(r).max_deviation), rows)
+            unit = in_keV ? "(keV)" : "/ ($(max_deviation_fwhm) FWHM at Qββ)"
+            return plot_detector_heatmap(detector_matrix(o -> in_keV ? o.gain : o.gain ./ o.max_deviation), labels, strings;
+                                         cycle_axis..., colorrange = (-3, 3), colormap = in_keV ? :PuOr : THRESHOLD_COLORMAP,
+                                         colorbarlabel = "ΔE at Qββ $unit, detector − pulser, mean per DAQ cycle",
                                          title = get_plottitle(filekey, :geds, "Gain Stability"))
         end
         run_overview_plot(:stability_blsigma_overview) do

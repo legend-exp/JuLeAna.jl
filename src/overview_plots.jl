@@ -12,6 +12,14 @@ fractions, A/E), from the calibration parameters, without reading a tier.
 const STABILITY_PLOT_GROUPS = [:data_cleaning, :partitioning]
 
 """
+    STABILITY_CAL_PROCESSORS
+
+The processors whose parameters the `:partitioning` plots of [`p_process_stability_plots_phy`](@ref) show.
+"""
+const STABILITY_CAL_PROCESSORS = (:process_energy_calibration_cal, :process_aoe_calibration_cut_cal, :process_psd_efficiencies_cal,
+                                  :p_process_psd_efficiencies_cal)
+
+"""
     plot_detector_heatmap(values::AbstractMatrix, detectors::AbstractVector, strings::AbstractVector; xticks,
                           xlabel::AbstractString, colorrange, colorbarlabel::AbstractString, title::AbstractString,
                           colormap = :RdBu, xseparators = Float64[], borders = nothing, ac = nothing, xticklabelrotation = 0.0,
@@ -281,8 +289,11 @@ normalization (the run calibration divides A/E by that run's mode, which would h
 uncertainties from the fit parameters and their covariance (`NaN` where these are not stored as for the LegendSpecFits
 functions `f_aoe_mu` and `f_aoe_sigma`). A missing parameter gives `NaN` (`missing` for usability and partition), with a
 warning where the configuration does not fit. `stability_config` is the `stability_plots` section of the QC config; the
-returned `settings` hold its optional keys with their defaults. Each run's `rpars.psd` and `rpars.aoe` are read once,
-each detector-partition file of `ppars.psd` once.
+returned `settings` hold its optional keys with their defaults. `without_values` lists per cell the
+[`STABILITY_CAL_PROCESSORS`](@ref) that should have given values but did not: only for usability `on` and a detector in
+the `detectors` selection of the processor, for the PSD survival fractions also in that of the A/E calibration, and for
+their partition values only in a run that belongs to a cal partition of the detector. Each run's `rpars.psd` and
+`rpars.aoe` are read once, each detector-partition file of `ppars.psd` once.
 """
 function stability_cal_parameters(processing_config, l200::LegendData, period::DataPeriod, rinfo_cal, stability_config)
     haskey(stability_config, :e_type) || throw(ArgumentError("No stability_plots.e_type in the QC config"))
@@ -306,6 +317,7 @@ function stability_cal_parameters(processing_config, l200::LegendData, period::D
         ecal = PropDict(l200.par.rpars.ecal[period, ri.run])
         rpsd = PropDict(l200.par.rpars.psd[period, ri.run])
         raoe = PropDict(l200.par.rpars.aoe[period, ri.run])
+        selected = map(p -> Set(Symbol.(detector_filter(processing_config, p)(chinfo).detector)), STABILITY_CAL_PROCESSORS)
         for c in chinfo
             det = Symbol(c.detector)
             chinfo_rows[det] = c
@@ -327,13 +339,15 @@ function stability_cal_parameters(processing_config, l200::LegendData, period::D
                     return isfile(file) ? get(PropDict(readlprops(file)), det, PropDict()) : PropDict()
                 end
             end
-            dep_pull, sep_pull = map((:Tl208DEP, :Tl208SEP)) do peak
-                !isnothing(psd_key) && haskey(run_psd, psd_key) && haskey(part_psd, psd_key) || return NaN
-                haskey(get(run_psd[psd_key].peaks, settings.psd_cut, PropDict()), peak) &&
-                haskey(get(part_psd[psd_key].peaks, settings.psd_cut, PropDict()), peak) || return NaN
-                sf_run = ustrip(u"percent", run_psd[psd_key].peaks[settings.psd_cut][peak].sf)
-                sf_part = ustrip(u"percent", part_psd[psd_key].peaks[settings.psd_cut][peak].sf)
-                return Measurements.uncertainty(sf_run) > 0 ? (mvalue(sf_run) - mvalue(sf_part)) / Measurements.uncertainty(sf_run) : NaN
+            function survival_fraction(psd, peak)
+                !isnothing(psd_key) && haskey(psd, psd_key) &&
+                haskey(get(psd[psd_key].peaks, settings.psd_cut, PropDict()), peak) || return NaN
+                return ustrip(u"percent", psd[psd_key].peaks[settings.psd_cut][peak].sf)
+            end
+            peaks = (:Tl208DEP, :Tl208SEP)
+            sf_run, sf_part = map(p -> survival_fraction(run_psd, p), peaks), map(p -> survival_fraction(part_psd, p), peaks)
+            dep_pull, sep_pull = map(sf_run, sf_part) do sf_r, sf_p
+                return Measurements.uncertainty(sf_r) > 0 ? (mvalue(sf_r) - mvalue(sf_p)) / Measurements.uncertainty(sf_r) : NaN
             end
 
             aoe_μ = aoe_σ = aoe_μ_err = aoe_σ_err = NaN
@@ -355,7 +369,15 @@ function stability_cal_parameters(processing_config, l200::LegendData, period::D
                 aoe_σ_err = aoe_norm * compton_fit_uncertainty(correction.σ_compton,
                                                                (p, E) -> (s = sqrt(p[1]^2 + p[2]^2 / E^2); (p[1] / s, p[2] / (E^2 * s))), Qbb)
             end
-            cells[(det, j)] = (; c.usability, c.partition, fep, fwhm, dep_pull, sep_pull, aoe_μ, aoe_σ, aoe_μ_err, aoe_σ_err)
+
+            # in the order of STABILITY_CAL_PROCESSORS
+            has_values = (isfinite(fep) && isfinite(fwhm), isfinite(aoe_μ) && isfinite(aoe_σ),
+                          all(sf -> isfinite(mvalue(sf)) && Measurements.uncertainty(sf) > 0, sf_run), all(isfinite ∘ mvalue, sf_part))
+            in_ecal, in_aoe, in_psd, in_ppsd = map(s -> c.usability == :on && det in s, selected)
+            expected = (in_ecal, in_aoe, in_psd && in_aoe, in_ppsd && in_aoe && !ismissing(c.partition))
+            without_values = Symbol[STABILITY_CAL_PROCESSORS[k] for k in eachindex(expected) if expected[k] && !has_values[k]]
+            cells[(det, j)] = (; c.usability, c.partition, fep, fwhm, dep_pull, sep_pull, aoe_μ, aoe_σ, aoe_μ_err, aoe_σ_err,
+                               without_values)
         end
     end
     dets = collect(keys(chinfo_rows))
@@ -366,15 +388,17 @@ function stability_cal_parameters(processing_config, l200::LegendData, period::D
             usability = cell_matrix(:usability, missing), partition = cell_matrix(:partition, missing), fep = cell_matrix(:fep, NaN),
             fwhm = cell_matrix(:fwhm, NaN), dep_pull = cell_matrix(:dep_pull, NaN), sep_pull = cell_matrix(:sep_pull, NaN),
             aoe_μ = cell_matrix(:aoe_μ, NaN), aoe_σ = cell_matrix(:aoe_σ, NaN), aoe_μ_err = cell_matrix(:aoe_μ_err, NaN),
-            aoe_σ_err = cell_matrix(:aoe_σ_err, NaN), settings)
+            aoe_σ_err = cell_matrix(:aoe_σ_err, NaN), without_values = cell_matrix(:without_values, Symbol[]), settings)
 end
 
 # Uncertainty at `Qbb` (keV) of a stored two-parameter Compton-band fit with the gradient `gradient(par, E)` of its
 # function (`par` and `gof.covmat` in keV-based units), propagated with the covariance (slope and intercept of μ are
-# strongly correlated). `NaN` if the fit has no covariance or another number of parameters.
+# strongly correlated). `NaN` if the fit has no 2×2 covariance or another number of parameters.
 function compton_fit_uncertainty(compton_fit, gradient, Qbb)
     haskey(compton_fit, :par) && haskey(get(compton_fit, :gof, PropDict()), :covmat) && length(compton_fit.par) == 2 || return NaN
     grad = gradient(mvalue.(ustrip.(compton_fit.par)), Qbb)
     cov = compton_fit.gof.covmat
+    # older productions store it as a string
+    length(cov) == 2 && all(row -> row isa AbstractVector && length(row) == 2, cov) || return NaN
     return sqrt(sum(grad[k] * cov[k][l] * grad[l] for k in 1:2, l in 1:2))
 end

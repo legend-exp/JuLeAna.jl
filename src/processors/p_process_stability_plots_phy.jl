@@ -40,6 +40,10 @@ beyond `max_psd_pull` or an A/E slow drift beyond `max_aoe_drift`. Every detecto
 figure: μ (with the runs where the σ/4 rule would split), σ with its weighted mean ± 3 errors per cal partition, the fast
 shift and the slow drift, with the uncertainties of the fit, cal partitions shaded.
 
+Before these figures are made, the values are checked: a figure without a single value is not made, and every detector with
+usability `on` that lacks values of one of the [`STABILITY_CAL_PROCESSORS`](@ref) in a run where that processor should have
+given them (see [`stability_cal_parameters`](@ref)) is a warning in the report, with the processor and the runs.
+
 # Inputs
 - `dsp` tier (`DataTier(:jldsp)`) of the `phy` data of all runs of each detector's partition,
   fields `timestamp`, `blmean`, `blsigma` and `e_10410`; events with non-finite values are
@@ -58,7 +62,7 @@ shift and the slow drift, with the uncertainties of the fit, cal partitions shad
 - Per analysis `cal` run of the period: `l200.par.rpars.ecal[period, run]`, `rpars.aoe[period, run]` and
   `rpars.psd[period, run]`, the partition values `l200.par.ppars.psd[det, part]` of each detector's cal partition, the
   PSD config (`psd_classifiers`, `aoe.e_type`) and the cal partitions of `channelinfo`. A missing parameter leaves a gap
-  in the line.
+  in the line and a warning in the report.
 
 # Outputs
 - Plots per detector and partition: `stability_time_vs_bl`, `stability_time_vs_blsigma`,
@@ -77,7 +81,8 @@ shift and the slow drift, with the uncertainties of the fit, cal partitions shad
   with a dot where the detector has usability `ac` in that run; per detector `stability_aoe_detector`. All of them are
   saved in the folder of channel `geds` and partition `<period>` (`pplt/geds/<period>/<category>/<plot>`), the
   per-detector ones with the detector in the file name.
-- Partition report `stability_plots_phy`, with the overview plots and the flagged detector-runs.
+- Partition report `stability_plots_phy`, with the overview plots, the detectors without calibration values (warning), the
+  figures not made for lack of values, and the flagged detector-runs.
 
 No parameters are written.
 
@@ -321,6 +326,9 @@ function p_process_stability_plots_phy(processing_config, l200::LegendData, peri
     # --- overview figures: QC acceptance per run of the processed detector-partitions, and of the period from the cal run parameters
     overview_log = NamedTuple{(:Channel, :Status, :Plot, :Error),Tuple{Symbol,ProcessStatus,Symbol,String}}[]
     flags = NamedTuple{(:Detector, :Run, :Plot, :Value),Tuple{Symbol,Symbol,Symbol,Float64}}[]
+    no_values_log = NamedTuple{(:Detector, :Status, STABILITY_CAL_PROCESSORS...),
+                               Tuple{Symbol,ProcessStatus,fill(String, length(STABILITY_CAL_PROCESSORS))...}}[]
+    not_made = Symbol[]
     rinfo_cal = runinfo(l200, period) |> filterby(@pf $cal.is_analysis_run)
     period_part = Symbol(string(period))
     # All period figures go to the `geds` folder of the period (the layout of LegendDataManagement for channel `geds` and
@@ -376,9 +384,26 @@ function p_process_stability_plots_phy(processing_config, l200::LegendData, peri
         nothing
     end
     if !isnothing(cal_pars)
-        (; dets, strings, runs, usability, partition, fep, fwhm, dep_pull, sep_pull, aoe_μ, aoe_σ, aoe_μ_err, aoe_σ_err, settings) = cal_pars
+        (; dets, strings, runs, usability, partition, fep, fwhm, dep_pull, sep_pull, aoe_μ, aoe_σ, aoe_μ_err, aoe_σ_err,
+         without_values, settings) = cal_pars
         nd, nr = length(dets), length(runs)
         run_names = [Symbol(string(r)) for r in runs]
+
+        # --- which processors have values: a warning per detector that lacks some, no figure without any value
+        for i in 1:nd
+            all(isempty, without_values[i, :]) && continue
+            n_on = count(isequal(:on), usability[i, :])
+            runs_without = map(STABILITY_CAL_PROCESSORS) do p
+                js = findall(w -> p in w, without_values[i, :])
+                return isempty(js) ? "-" : length(js) == n_on ? "all runs" : join(run_names[js], ", ")
+            end
+            push!(no_values_log, eltype(no_values_log)((dets[i], process_warning, runs_without...)))
+        end
+        isempty(no_values_log) || @warn "$(length(no_values_log)) detectors without calibration values in $period, see the report"
+        function overview_plot_with_values(make_plot::Function, plot_name::Symbol, values)
+            return any(isfinite, values) ? run_overview_plot(make_plot, plot_name) : push!(not_made, plot_name)
+        end
+
         run_axis = (xticks = (1:nr, string.(runs)), xlabel = "Run")
         ac = isequal.(usability, :ac)
         # x positions where a detector's cal partition changes
@@ -397,19 +422,19 @@ function p_process_stability_plots_phy(processing_config, l200::LegendData, peri
             isempty(js) || (fep_rel[i, js] .= 100 .* (fep[i, js] ./ median(fep[i, js]) .- 1))
         end
         flag!(fep_rel, :stability_fep_position, settings.max_fep_deviation_pct)
-        run_overview_plot(:stability_fep_position) do
+        overview_plot_with_values(:stability_fep_position, fep_rel) do
             return plot_detector_lines(fep_rel, dets, strings; run_axis..., borders, ac, ylims = (-0.2, 0.2),
                                        limits = [-settings.max_fep_deviation_pct, settings.max_fep_deviation_pct],
                                        ylabel = "Tl-208 FEP − partition median (%)", title = title("FEP Position"))
         end
-        run_overview_plot(:stability_fwhm_qbb) do
+        overview_plot_with_values(:stability_fwhm_qbb, fwhm) do
             return plot_detector_lines(fwhm, dets, strings; run_axis..., borders, ac, ylims = (1.5, 6.0), ylabel = "FWHM at Qββ (keV)",
                                        title = title("FWHM at Qbb"))
         end
         for (peak, pull) in (("Tl208DEP", dep_pull), ("Tl208SEP", sep_pull))
             plot_name = Symbol("stability_psd_pull_$peak")
             flag!(pull, plot_name, settings.max_psd_pull)
-            run_overview_plot(plot_name) do
+            overview_plot_with_values(plot_name, pull) do
                 return plot_detector_lines(pull, dets, strings; run_axis..., borders, ac, ylims = (-6, 6),
                                            limits = [-settings.max_psd_pull, settings.max_psd_pull],
                                            ylabel = "(SF run − SF partition) / σ run",
@@ -436,12 +461,12 @@ function p_process_stability_plots_phy(processing_config, l200::LegendData, peri
             end
         end
         flag!(slow, :stability_aoe_slow_drift, settings.max_aoe_drift)
-        run_overview_plot(:stability_aoe_fast_shift) do
+        overview_plot_with_values(:stability_aoe_fast_shift, fast) do
             return plot_detector_lines(fast, dets, strings; run_axis..., borders, ac, ylims = (0, 1), limits = [0.25],
                                        limitlabel = "σ/4 rule", ylabel = "A/E |μ − μ previous| / σ at Qββ",
                                        title = title("A/E Fast Shift"))
         end
-        run_overview_plot(:stability_aoe_slow_drift) do
+        overview_plot_with_values(:stability_aoe_slow_drift, slow) do
             return plot_detector_lines(slow, dets, strings; run_axis..., borders, ac, ylims = (-2, 2),
                                        limits = [-settings.max_aoe_drift, settings.max_aoe_drift],
                                        ylabel = "A/E (μ − μ first) / ⟨σ⟩ at Qββ", title = title("A/E Slow Drift"))
@@ -507,7 +532,8 @@ function p_process_stability_plots_phy(processing_config, l200::LegendData, peri
     lreport!(report, "# Main Log")
     lreport!(report,
              StructArray(var"Processor Status" = [master_status(processing_config, :p_process_stability_plots_phy, result_stability,
-                                                                [nothing => (; log = row) for row in overview_log])]))
+                                                                [nothing => (; log = row) for row in overview_log],
+                                                                [nothing => (; log = row) for row in no_values_log])]))
     lreport!(report, "Date of processing: $(utc_timestamp())")
     lreport!(report, "Total Processing time: $(canonicalize(now() - start_time))")
     lreport!(report, "# Metadata")
@@ -518,6 +544,11 @@ function p_process_stability_plots_phy(processing_config, l200::LegendData, peri
     end
     lreport!(report, "# Overview of the period")
     lreport!(report, StructArray(overview_log))
+    if !isnothing(cal_pars)
+        lreport!(report, "# Detectors without calibration values")
+        lreport!(report, isempty(no_values_log) ? "None" : StructArray(no_values_log))
+        isempty(not_made) || lreport!(report, "Figures not made, no values: $(join(string.("`", not_made, "`"), ", "))")
+    end
     lreport!(report, "# Flagged detector-runs")
     lreport!(report, isempty(flags) ? "None" : StructArray(flags))
 
