@@ -7,13 +7,11 @@ Plot the stability of the HPGe detectors (`geds`) over one run from `phy` data.
 Plot groups (keyword `plot_groups`, see [`STABILITY_PLOT_GROUPS`](@ref)):
 - `data_cleaning`: the gain check with `stability_gain_stability`, the QC acceptance check, the overview figures
   `stability_gain_overview`, `stability_blsigma_overview`, `stability_qc_acceptance`, the pulser-channel plot
-  `stability_pulser_gain` and the pulser livetime;
-- `overview`: the per-detector plots of the raw quantities (`stability_time_vs_*`, `stability_e10410_hist`, the
-  per-detector `stability_pulser_rate`), all at the debug plot level;
+  `stability_pulser_gain`, the pulser livetime and, at the debug plot level, the per-detector plots of the raw quantities
+  (`stability_time_vs_*`, `stability_e10410_hist`, `stability_pulser_rate`);
 - `partitioning`: none in this processor.
 
-Without a plot of the selected groups (e.g. only `partitioning`, or only `overview` below the debug plot level), only a
-report with status success is written.
+Without `data_cleaning`, only a report with status success is written.
 
 For each processable detector, the following time-dependent quantities are plotted: baseline,
 baseline sigma, the `e_10410` energy estimator, the pulser rate, and the gain stability: the
@@ -47,7 +45,7 @@ per-detector gain plot is saved below the debug plot level only for a flagged de
   `max_deviation_fwhm` (the warning threshold as a fraction of the FWHM at `Qbb`); optional
   `min_qc_acceptance_pct` (default 99).
 - `l200.par.rpars.ecal[period, run]`: the FWHM at `Qbb` of `e_type` per detector; without it the
-  detector is not checked.
+  detector is not checked and its row in `stability_gain_overview` is grey.
 
 # Outputs
 - Plots per detector, at the debug plot level: `stability_time_vs_bl`, `stability_time_vs_blsigma`,
@@ -75,19 +73,17 @@ function process_stability_plots_phy(processing_config, l200::LegendData, period
     @info "Process detector stability plots for period $period and run $run, plot groups $(join(plot_groups, ", "))"
     issubset(plot_groups, STABILITY_PLOT_GROUPS) ||
         throw(ArgumentError("plot_groups $plot_groups: only $(join(STABILITY_PLOT_GROUPS, ", ")) exist"))
-    data_cleaning, overview = :data_cleaning in plot_groups, :overview in plot_groups
 
     filekey = start_filekey(l200, (period, run, :phy))
     @info "Found filekey $filekey"
 
-    # Without data_cleaning only the debug-level plots of overview are left; with none of them there is nothing to do.
-    if !data_cleaning && !(overview && PLOT_LEVEL[] === :debug)
-        @info "No plots of the plot groups $(join(plot_groups, ", ")) in this processor at plot level $(PLOT_LEVEL[])"
+    if !(:data_cleaning in plot_groups)
+        @info "No plots of the plot groups $(join(plot_groups, ", ")) in this processor"
         report = lreport()
         lreport!(report, "# Main Log")
         lreport!(report, StructArray(var"Processor Status" = [process_succeeded]))
         lreport!(report, "Date of processing: $(utc_timestamp())")
-        lreport!(report, "No plots of the plot groups $(join(plot_groups, ", ")) in this processor at plot level $(PLOT_LEVEL[]).")
+        lreport!(report, "No plots of the plot groups $(join(plot_groups, ", ")) in this processor.")
         write_report(get_rreportfilename(l200, filekey, :stability_plots_phy), report)
         return flush(stdout)
     end
@@ -111,7 +107,7 @@ function process_stability_plots_phy(processing_config, l200::LegendData, period
     max_deviation_fwhm = qc_config.stability_plots.max_deviation_fwhm
     min_qc_acceptance = get(qc_config.stability_plots, :min_qc_acceptance_pct, 99.0)
     smooth_window = 20n_smooth * u"s"
-    ecal_pars = l200.par.rpars.ecal[period, run]
+    ecal_pars = PropDict(l200.par.rpars.ecal[period, run])  # empty without an energy calibration
 
     cycle_starts = [Dates.unix2datetime(fk.time.unixtime) for fk in run_filekeys(l200, period, run, :phy)]
     cycle_names = Dates.format.(cycle_starts, dateformat"yyyymmddTHHMMSS\Z")
@@ -187,19 +183,17 @@ function process_stability_plots_phy(processing_config, l200::LegendData, period
         pulser_acceptance = 100 * count(qc .&& puls.aux_trig) / count(puls.aux_trig)
         forced_acceptance = 100 * count((qc_flags.is_empty_trace .|| qc) .&& is_ft) / count(is_ft)
         low_acceptance = any(<(min_qc_acceptance), (pulser_acceptance, forced_acceptance)) && chinfo_det.usability == :on
-        if data_cleaning
-            log_info_dict[:stability_qc_acceptance] = log_nt((det, usability, psd_usability,
-                                                              low_acceptance ? process_warning : ProcessStatus(1),
-                                                              :stability_qc_acceptance,
-                                                              "Pulser $(round(pulser_acceptance; digits = 2)) %, forced trigger " *
-                                                              "$(round(forced_acceptance; digits = 2)) %"))
-            low_acceptance && @warn "$det ($ch): QC acceptance below $min_qc_acceptance %"
-        end
+        log_info_dict[:stability_qc_acceptance] = log_nt((det, usability, psd_usability,
+                                                          low_acceptance ? process_warning : ProcessStatus(1),
+                                                          :stability_qc_acceptance,
+                                                          "Pulser $(round(pulser_acceptance; digits = 2)) %, forced trigger " *
+                                                          "$(round(forced_acceptance; digits = 2)) %"))
+        low_acceptance && @warn "$det ($ch): QC acceptance below $min_qc_acceptance %"
 
         # Baseline σ per DAQ cycle (median, ADC).
         blsigma_cycle, gain_cycle = fill(NaN, n_cycles), fill(NaN, n_cycles)
         max_deviation = NaN
-        if data_cleaning && !isempty(σbl)
+        if !isempty(σbl)
             cycle = searchsortedlast.(Ref(cycle_unixtimes), time_s)
             for c in 1:n_cycles
                 in_cycle = cycle .== c
@@ -228,28 +222,28 @@ function process_stability_plots_phy(processing_config, l200::LegendData, period
 
         heatmap_kwargs = (figsize = (900, 600), xlabel = "Time (s)", colormap = :viridis, colorbarlabel = "Counts")
 
-        overview && @debug_plot begin
+        @debug_plot begin
             run_plot(:stability_time_vs_bl) do
                 LegendMakie.lhist(time_s, bl_f; heatmap_kwargs..., bins = 600, ylabel = "Baseline (ADC)",
                                   title = get_plottitle(filekey, det, "Time vs Baseline"))
             end
         end
 
-        overview && @debug_plot begin
+        @debug_plot begin
             run_plot(:stability_time_vs_blsigma) do
                 LegendMakie.lhist(time_s, σbl; heatmap_kwargs..., bins = heatmap_edges(time_s, (0.0, 1000.0)), ylabel = "Baseline σ (ADC)",
                                   title = get_plottitle(filekey, det, "Time vs Baseline σ"))
             end
         end
 
-        overview && @debug_plot begin
+        @debug_plot begin
             run_plot(:stability_time_vs_e10410) do
                 LegendMakie.lhist(time_s, e10410; heatmap_kwargs..., bins = heatmap_edges(time_s, (0.0, 1e5)), ylabel = "E_10410 (ADC)",
                                   title = get_plottitle(filekey, det, "Time vs E_10410"))
             end
         end
 
-        overview && @debug_plot begin
+        @debug_plot begin
             run_plot(:stability_e10410_hist) do
                 LegendMakie.lhist(e10410; bins = 0:1000:6e5, figsize = (900, 400), xlabel = "E_10410 (ADC)", ylabel = "Counts",
                                   yscale = log10, title = get_plottitle(filekey, det, "E_10410 Distribution"))
@@ -258,7 +252,7 @@ function process_stability_plots_phy(processing_config, l200::LegendData, period
 
         mask_trig = aux_trig .== true
         if any(mask_trig)
-            overview && @debug_plot begin
+            @debug_plot begin
                 run_plot(:stability_time_vs_e10410_trig) do
                     # Pile-up pulser events far below the pulser line stay outside the range; fewer bins for the few events.
                     t_trig, e_trig = time_s[mask_trig], e10410[mask_trig]
@@ -268,7 +262,7 @@ function process_stability_plots_phy(processing_config, l200::LegendData, period
                                       title = get_plottitle(filekey, det, "Pulser E_10410"))
                 end
             end
-            overview && @debug_plot begin
+            @debug_plot begin
                 run_plot(:stability_pulser_rate) do
                     LegendMakie.lplot(rate_in_data(timestamp[mask_trig], timestamp, smooth_window); figsize = (900, 400),
                                       ylabel = "Pulser rate (Hz)",
@@ -279,7 +273,7 @@ function process_stability_plots_phy(processing_config, l200::LegendData, period
 
         # Pulser events with a second trigger in the trace read low in every channel and would pull the window means down.
         mask_gain = isfinite.(puls_e) .&& mask_trig .&& single_pulse
-        if data_cleaning && count(mask_gain) > n_ref
+        if count(mask_gain) > n_ref
             # The detector relative to the pulser channel, so that a change of the pulser amplitude cancels.
             events, _ = pulser_relative_gain(timestamp[mask_gain], e10410[mask_gain], puls_e[mask_gain], n_ref, Qbb)
             edges = cycle_edges(cycle_starts, events.time)
@@ -318,7 +312,7 @@ function process_stability_plots_phy(processing_config, l200::LegendData, period
                                         join(cycle_name.(findall(.!checked)), ", "))
             status == process_warning && @warn "$det ($ch): $message"
             log_info_dict[:stability_gain_check] = log_nt((det, usability, psd_usability, status, :stability_gain_check, message))
-        elseif data_cleaning
+        else
             message = "Not checked: $(count(mask_gain)) single-pulse pulser events (need more than $n_ref)"
             @warn "$det ($ch): $message"
             log_info_dict[:stability_gain_check] = log_nt((det, usability, psd_usability,
@@ -352,7 +346,7 @@ function process_stability_plots_phy(processing_config, l200::LegendData, period
 
     # --- overview figures of all detectors (detector × DAQ cycle)
     rows = [first(x) => last(x).overview for x in result_stability if haskey(last(x), :overview)]
-    if data_cleaning && !isempty(rows)
+    if !isempty(rows)
         rows = rows[detector_order(first.(rows))]
         strings = [first(r).detstring for r in rows]
         labels = [first(r).usability == :ac ? "$(first(r).detector) (ac)" : string(first(r).detector) for r in rows]
@@ -393,7 +387,7 @@ function process_stability_plots_phy(processing_config, l200::LegendData, period
     end
 
     # --- pulser channel: gain from its in-time pulser events (excludes pulses displaced by a second trigger), and livetime
-    data_cleaning && run_overview_plot(:stability_pulser_gain, det_puls) do
+    run_overview_plot(:stability_pulser_gain, det_puls) do
         puls = read_ldata((:timestamp, puls_e_type, :aux_trig, :aux_trig_intime), l200, DataTier(:jlaux), :phy, period, run, det_puls)
         puls_e = getproperty(puls, puls_e_type)
         mask = puls.aux_trig .&& puls.aux_trig_intime .&& isfinite.(puls_e) .&& isfinite.(puls.timestamp)
@@ -404,20 +398,18 @@ function process_stability_plots_phy(processing_config, l200::LegendData, period
         return plot_gain(events, smooth(events, edges), edges, "Pulser", get_plottitle(filekey, det_puls, "Pulser Gain Stability"))
     end
     pulser_livetime = NaN
-    if data_cleaning
-        try
-            pulser_livetime = @process_step "pulser livetime" begin
-                puls = read_ldata((:timestamp, :aux_trig), l200, DataTier(:jlaux), :phy, period, run, det_puls)
-                t = sort(ustrip.(puls.timestamp[puls.aux_trig .&& isfinite.(puls.timestamp)]))
-                length(t) > 1 || throw(ArgumentError("only $(length(t)) pulser events"))
-                length(t) * median(diff(t))
-            end
-        catch e
-            e isa ProcessStepError || rethrow()
-            push!(overview_log,
-                  (Channel = Symbol(det_puls), Status = ProcessStatus(0), Plot = :pulser_livetime,
-                   Error = truncate_error(e.exception)))
+    try
+        pulser_livetime = @process_step "pulser livetime" begin
+            puls = read_ldata((:timestamp, :aux_trig), l200, DataTier(:jlaux), :phy, period, run, det_puls)
+            t = sort(ustrip.(puls.timestamp[puls.aux_trig .&& isfinite.(puls.timestamp)]))
+            length(t) > 1 || throw(ArgumentError("only $(length(t)) pulser events"))
+            length(t) * median(diff(t))
         end
+    catch e
+        e isa ProcessStepError || rethrow()
+        push!(overview_log,
+              (Channel = Symbol(det_puls), Status = ProcessStatus(0), Plot = :pulser_livetime,
+               Error = truncate_error(e.exception)))
     end
 
     report = lreport()
@@ -431,11 +423,9 @@ function process_stability_plots_phy(processing_config, l200::LegendData, period
     lreport!(report, create_metadatatbl(filekey))
     lreport!(report, "# Results")
     lreport!(report, create_logtbl(result_stability))
-    if data_cleaning
-        lreport!(report, "# Overview and pulser channel")
-        lreport!(report, StructArray(overview_log))
-        lreport!(report, "Pulser livetime (pulser events × median spacing): $(round(pulser_livetime; digits = 0)) s")
-    end
+    lreport!(report, "# Overview and pulser channel")
+    lreport!(report, StructArray(overview_log))
+    lreport!(report, "Pulser livetime (pulser events × median spacing): $(round(pulser_livetime; digits = 0)) s")
 
     @info "Write log report"
     write_report(get_rreportfilename(l200, filekey, :stability_plots_phy), report)

@@ -10,13 +10,14 @@ detector's partition are shown together. Each plot is made and logged separately
 plot does not stop the others.
 
 Plot groups (keyword `plot_groups`, see [`STABILITY_PLOT_GROUPS`](@ref)):
-- `data_cleaning`: `stability_gain_stability` per detector and partition, `stability_qc_acceptance`;
+- `data_cleaning`: `stability_gain_stability` per detector and partition, `stability_qc_acceptance` and, at the debug
+  plot level, the per-detector plots of the raw quantities (`stability_time_vs_*`, `stability_e10410_hist`,
+  `stability_pulser_rate`);
 - `partitioning`: `stability_fep_position`, `stability_psd_pull_Tl208DEP`, `stability_psd_pull_Tl208SEP`,
-  `stability_aoe_fast_shift`, `stability_aoe_slow_drift`, `stability_aoe_detector`, with their flags;
-- `overview`: `stability_fwhm_qbb` and the per-detector plots of the raw quantities (`stability_time_vs_*`,
-  `stability_e10410_hist`, `stability_pulser_rate`).
-The data of the partitions are read only for `data_cleaning` or `overview`, the cal run parameters only for
-`partitioning` or `overview`.
+  `stability_aoe_fast_shift`, `stability_aoe_slow_drift`, `stability_aoe_detector`, with their flags, and
+  `stability_fwhm_qbb`.
+The tiers are read only for `data_cleaning`, the cal run parameters only for `partitioning`, except the FWHM for the band
+of the gain plot (no band without it).
 
 QC acceptance per detector and `phy` run of the processed detector-partitions, as in `process_stability_plots_phy`
 (pulser events passing `is_single_pulse`, forced triggers without pulser passing `is_empty_trace || is_single_pulse`),
@@ -68,8 +69,8 @@ shift and the slow drift, with the uncertainties of the fit, cal partitions shad
   in keV at `Qbb`, as a 2D histogram of the events with the mean per DAQ cycle, the band ±`max_deviation_fwhm` × the
   detector's median FWHM at `Qbb` of `e_type` over the runs (`rpars.ecal`), run starts and new pulser settings marked. A
   DAQ cycle whose median pulser-channel amplitude differs by more than 1 % from the setting's first cycle starts a new
-  setting (see [`pulser_relative_gain`](@ref)). Only `stability_pulser_rate` and `stability_gain_stability` are saved
-  below the debug plot level.
+  setting (see [`pulser_relative_gain`](@ref)). Only `stability_gain_stability` is saved below the debug
+  plot level.
 - Overview plots (partition `<period>`, channel `geds`): category `phy` `stability_qc_acceptance`;
   category `cal` `stability_fep_position`, `stability_fwhm_qbb`,
   `stability_psd_pull_Tl208DEP`, `stability_psd_pull_Tl208SEP`, `stability_aoe_fast_shift`, `stability_aoe_slow_drift`,
@@ -96,7 +97,7 @@ function p_process_stability_plots_phy(processing_config, l200::LegendData, peri
     @info "Process detector stability plots for partitions conatining period $period, plot groups $(join(plot_groups, ", "))"
     issubset(plot_groups, STABILITY_PLOT_GROUPS) ||
         throw(ArgumentError("plot_groups $plot_groups: only $(join(STABILITY_PLOT_GROUPS, ", ")) exist"))
-    data_cleaning, partitioning, overview = (g in plot_groups for g in (:data_cleaning, :partitioning, :overview))
+    data_cleaning, partitioning = :data_cleaning in plot_groups, :partitioning in plot_groups
 
     rinfo = runinfo(l200, period) |> filterby(@pf $phy.is_analysis_run)
     @info "Loaded run info with $(length(rinfo)) runs"
@@ -216,28 +217,28 @@ function p_process_stability_plots_phy(processing_config, l200::LegendData, peri
 
         heatmap_kwargs = (figsize = (900, 600), xlabel = "Time (s)", colormap = :viridis, colorbarlabel = "Counts")
 
-        overview && @debug_plot begin
+        @debug_plot begin
             run_plot(:stability_time_vs_bl) do
                 LegendMakie.lhist(time_s, bl_f; heatmap_kwargs..., bins = 600, ylabel = "Baseline (ADC)",
                                   title = get_plottitle(filekey_det, part, det, "Time vs Baseline"))
             end
         end
 
-        overview && @debug_plot begin
+        @debug_plot begin
             run_plot(:stability_time_vs_blsigma) do
                 LegendMakie.lhist(time_s, σbl; heatmap_kwargs..., bins = heatmap_edges(time_s, (0.0, 1000.0)), ylabel = "Baseline σ (ADC)",
                                   title = get_plottitle(filekey_det, part, det, "Time vs Baseline σ"))
             end
         end
 
-        overview && @debug_plot begin
+        @debug_plot begin
             run_plot(:stability_time_vs_e10410) do
                 LegendMakie.lhist(time_s, e10410; heatmap_kwargs..., bins = heatmap_edges(time_s, (0.0, 1e5)), ylabel = "E_10410 (ADC)",
                                   title = get_plottitle(filekey_det, part, det, "Time vs E_10410"))
             end
         end
 
-        overview && @debug_plot begin
+        @debug_plot begin
             run_plot(:stability_e10410_hist) do
                 LegendMakie.lhist(e10410; bins = 0:1000:6e5, figsize = (900, 400), xlabel = "E_10410 (ADC)", ylabel = "Counts",
                                   yscale = log10, title = get_plottitle(filekey_det, part, det, "E_10410 Distribution"))
@@ -246,7 +247,7 @@ function p_process_stability_plots_phy(processing_config, l200::LegendData, peri
 
         mask_trig = aux_trig .== true
         if any(mask_trig)
-            overview && @debug_plot begin
+            @debug_plot begin
                 run_plot(:stability_time_vs_e10410_trig) do
                     # Pile-up pulser events far below the pulser line stay outside the range; fewer bins for the few events.
                     t_trig, e_trig = time_s[mask_trig], e10410[mask_trig]
@@ -256,16 +257,18 @@ function p_process_stability_plots_phy(processing_config, l200::LegendData, peri
                                       title = get_plottitle(filekey_det, part, det, "Pulser E_10410"))
                 end
             end
-            overview && run_plot(:stability_pulser_rate) do
-                return LegendMakie.lplot(rate_in_data(timestamp[mask_trig], timestamp, smooth_window); figsize = (900, 400),
-                                         ylabel = "Pulser rate (Hz)",
-                                         title = get_plottitle(filekey_det, part, det, "Pulser Rate"))
+            @debug_plot begin
+                run_plot(:stability_pulser_rate) do
+                    LegendMakie.lplot(rate_in_data(timestamp[mask_trig], timestamp, smooth_window); figsize = (900, 400),
+                                      ylabel = "Pulser rate (Hz)",
+                                      title = get_plottitle(filekey_det, part, det, "Pulser Rate"))
+                end
             end
         end
 
         # Pulser events with a second trigger in the trace read low in every channel and would pull the window means down.
         mask_gain = isfinite.(puls_e) .&& mask_trig .&& single_pulse
-        if data_cleaning && count(mask_gain) > n_ref
+        if count(mask_gain) > n_ref
             run_plot(:stability_gain_stability) do
                 # DAQ cycles of the runs, one reference per pulser setting (the setting changes between and within runs)
                 cycle_starts = sort!([Dates.unix2datetime(fk.time.unixtime) for ri in runs_det
@@ -277,7 +280,7 @@ function p_process_stability_plots_phy(processing_config, l200::LegendData, peri
                 max_deviation_fwhm = qc_config.stability_plots.max_deviation_fwhm
                 e_type = Symbol(qc_config.stability_plots.e_type)
                 fwhm = map(runs_det) do ri
-                    ecal_det = get(l200.par.rpars.ecal[ri.period, ri.run], Symbol(det), PropDict())
+                    ecal_det = get(PropDict(l200.par.rpars.ecal[ri.period, ri.run]), Symbol(det), PropDict())
                     return haskey(ecal_det, e_type) ? mvalue(ustrip(u"keV", ecal_det[e_type].fwhm.qbb)) : NaN
                 end
                 threshold = any(isfinite, fwhm) ? max_deviation_fwhm * median(filter(isfinite, fwhm)) : NaN
@@ -298,7 +301,7 @@ function p_process_stability_plots_phy(processing_config, l200::LegendData, peri
                 Makie.axislegend(ax; position = :rt, unique = true, backgroundcolor = (:white, 0.8))
                 return p
             end
-        elseif data_cleaning
+        else
             @warn "Not enough pulser statistics for gain plot: $det in partition $part"
         end
 
@@ -306,7 +309,7 @@ function p_process_stability_plots_phy(processing_config, l200::LegendData, peri
     end
 
     # execute in parallel
-    result_stability = if data_cleaning || overview
+    result_stability = if data_cleaning
         parallel(det_stability_plots, chinfo_unfolded, log_nt; timeout = timeout, retry = false,
                  process_name = "$period-p_process_stability_plots_phy")
     else
@@ -338,7 +341,7 @@ function p_process_stability_plots_phy(processing_config, l200::LegendData, peri
     end
 
     acceptance_rows = [first(x) => last(x).overview.qc_acceptance for x in result_stability if haskey(last(x), :overview)]
-    if data_cleaning && !isempty(acceptance_rows)
+    if !isempty(acceptance_rows)
         acc_runs = sort(unique((a.period, a.run) for (_, acc) in acceptance_rows for a in acc))
         # one row per detector, filled from all its partitions
         acc_chinfo = Dict(c.detector => c for (c, _) in acceptance_rows)
@@ -362,7 +365,7 @@ function p_process_stability_plots_phy(processing_config, l200::LegendData, peri
 
     cal_pars = try
         @process_step "cal run parameters" begin
-            if partitioning || overview
+            if partitioning
                 isempty(rinfo_cal) && throw(ArgumentError("no analysis cal runs in $period"))
                 stability_cal_parameters(processing_config, l200, period, rinfo_cal, dataprod_config(l200).qc(filekey).stability_plots)
             end
@@ -393,20 +396,20 @@ function p_process_stability_plots_phy(processing_config, l200::LegendData, peri
             js = filter(j -> isfinite(fep[i, j]), js)
             isempty(js) || (fep_rel[i, js] .= 100 .* (fep[i, js] ./ median(fep[i, js]) .- 1))
         end
-        partitioning && flag!(fep_rel, :stability_fep_position, settings.max_fep_deviation_pct)
-        partitioning && run_overview_plot(:stability_fep_position) do
+        flag!(fep_rel, :stability_fep_position, settings.max_fep_deviation_pct)
+        run_overview_plot(:stability_fep_position) do
             return plot_detector_lines(fep_rel, dets, strings; run_axis..., borders, ac, ylims = (-0.2, 0.2),
                                        limits = [-settings.max_fep_deviation_pct, settings.max_fep_deviation_pct],
                                        ylabel = "Tl-208 FEP − partition median (%)", title = title("FEP Position"))
         end
-        overview && run_overview_plot(:stability_fwhm_qbb) do
+        run_overview_plot(:stability_fwhm_qbb) do
             return plot_detector_lines(fwhm, dets, strings; run_axis..., borders, ac, ylims = (1.5, 6.0), ylabel = "FWHM at Qββ (keV)",
                                        title = title("FWHM at Qbb"))
         end
         for (peak, pull) in (("Tl208DEP", dep_pull), ("Tl208SEP", sep_pull))
             plot_name = Symbol("stability_psd_pull_$peak")
-            partitioning && flag!(pull, plot_name, settings.max_psd_pull)
-            partitioning && run_overview_plot(plot_name) do
+            flag!(pull, plot_name, settings.max_psd_pull)
+            run_overview_plot(plot_name) do
                 return plot_detector_lines(pull, dets, strings; run_axis..., borders, ac, ylims = (-6, 6),
                                            limits = [-settings.max_psd_pull, settings.max_psd_pull],
                                            ylabel = "(SF run − SF partition) / σ run",
@@ -432,13 +435,13 @@ function p_process_stability_plots_phy(processing_config, l200::LegendData, peri
                 end
             end
         end
-        partitioning && flag!(slow, :stability_aoe_slow_drift, settings.max_aoe_drift)
-        partitioning && run_overview_plot(:stability_aoe_fast_shift) do
+        flag!(slow, :stability_aoe_slow_drift, settings.max_aoe_drift)
+        run_overview_plot(:stability_aoe_fast_shift) do
             return plot_detector_lines(fast, dets, strings; run_axis..., borders, ac, ylims = (0, 1), limits = [0.25],
                                        limitlabel = "σ/4 rule", ylabel = "A/E |μ − μ previous| / σ at Qββ",
                                        title = title("A/E Fast Shift"))
         end
-        partitioning && run_overview_plot(:stability_aoe_slow_drift) do
+        run_overview_plot(:stability_aoe_slow_drift) do
             return plot_detector_lines(slow, dets, strings; run_axis..., borders, ac, ylims = (-2, 2),
                                        limits = [-settings.max_aoe_drift, settings.max_aoe_drift],
                                        ylabel = "A/E (μ − μ first) / ⟨σ⟩ at Qββ", title = title("A/E Slow Drift"))
@@ -495,7 +498,7 @@ function p_process_stability_plots_phy(processing_config, l200::LegendData, peri
             return fig
         end
         for i in 1:nd
-            partitioning && any(isfinite, aoe_μ[i, :]) || continue
+            any(isfinite, aoe_μ[i, :]) || continue
             run_overview_plot(() -> plot_aoe_detector(i), :stability_aoe_detector, dets[i])
         end
     end
