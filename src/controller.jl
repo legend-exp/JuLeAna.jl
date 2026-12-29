@@ -64,7 +64,8 @@ end
     SelectSteps(run_steps, partition_steps)
 
 Select the run-level and partition-level processors to run, by name. Every name must be
-a processor of that level in the config, enabled or not. The steps run in the order of
+a processor of that level in the config, enabled or not, and of the pipeline (see
+[`SelectPipeline`](@ref)). The steps run in the order of
 their dependencies, see [`run_processing`](@ref).
 """
 struct SelectSteps <: ControllerCommand
@@ -347,6 +348,18 @@ struct SelectDataset <: ControllerCommand
 end
 
 """
+    SelectPipeline(pipeline::Symbol)
+
+Offer only the processors of the pipeline `pipeline` of the config, `:full` for all (see
+[`JuLeAna.pipeline_processors`](@ref)): [`snapshot`](@ref) lists only these, and selected
+steps outside the pipeline are deselected. Loading a session or reloading the config sets
+the pipeline of the config. Possible while no processing runs.
+"""
+struct SelectPipeline <: ControllerCommand
+    pipeline::Symbol
+end
+
+"""
     PostponeIdleCancel()
 
 Restart the idle time after which the worker allocations are cancelled (see
@@ -426,6 +439,8 @@ mutable struct DataflowController
     # `local_n`, `local_julia_settings`, `slurm_flags` and `slurm_julia_settings` set by `SetRunmodeSettings`
     runmode_settings::Dict{Symbol,Any}
     check_dependencies::Bool
+    # see `SelectPipeline`
+    pipeline::Symbol
     kwarg_overrides::Dict{Symbol,Dict{Symbol,Any}}
     # `:log_level` and `:plot_level` set by `SetStepLevel`, per processor
     level_overrides::Dict{Symbol,Dict{Symbol,Any}}
@@ -442,7 +457,7 @@ function DataflowController(args::AbstractDict; processors::AbstractDict{Symbol}
     return DataflowController(Dict{String,Any}(args), processors, loader, ReentrantLock(), Threads.Atomic{Bool}(false),
                               Threads.Atomic{Bool}(false), ProgressStore(), workers, record_software, record_metadata, String[], nothing,
                               nothing, :idle, nothing, DataPeriod[], DataPeriod[], Dict{DataPeriod,Vector{DataRun}}(), nothing, nothing,
-                              nothing, nothing, nothing, Dict{Symbol,Any}(), true, Dict{Symbol,Dict{Symbol,Any}}(),
+                              nothing, nothing, nothing, Dict{Symbol,Any}(), true, :full, Dict{Symbol,Dict{Symbol,Any}}(),
                               Dict{Symbol,Dict{Symbol,Any}}(), nothing, nothing, nothing, nothing, nothing)
 end
 
@@ -464,6 +479,7 @@ function install_session!(ctrl::DataflowController, session::DataflowSession)
     ctrl.session = session
     ctrl.processor_log_level = session.config.processor_log_level
     ctrl.processor_plot_level = session.config.processor_plot_level
+    ctrl.pipeline = session.config.pipeline
     ctrl.periods = copy(session.periods)
     ctrl.available_periods = available_periods(session.l200)
     ctrl.available_runs = Dict(p => available_runs(session.l200, p) for p in ctrl.available_periods)
@@ -528,7 +544,7 @@ function effective_config(ctrl::DataflowController)
                             cfg.worker_heartbeat_timeout_minutes, cfg.item_time_estimate, cfg.item_time_minimum_items,
                             cfg.item_timeout_factor,
                             cfg.item_timeout_minimum_minutes, with_overrides(cfg.processors, ctrl.kwarg_overrides, ctrl.level_overrides),
-                            with_overrides(cfg.p_processors, ctrl.kwarg_overrides, ctrl.level_overrides))
+                            with_overrides(cfg.p_processors, ctrl.kwarg_overrides, ctrl.level_overrides), cfg.pipeline, cfg.pipelines)
 end
 
 function processor_spec(cfg::ProcessingConfig, step::Symbol)
@@ -569,6 +585,7 @@ function apply!(ctrl::DataflowController, cmd::ReloadConfig)
         check_processor_kwargs(config; ctrl.processors)
         @lock ctrl.lock begin
             session.l200, session.config, session.periods, session.runs = l200, config, periods, session_runs(session.args, config)
+            ctrl.pipeline = config.pipeline
             session.run_steps, session.partition_steps = selected_steps(config)
             empty!(ctrl.kwarg_overrides)
             empty!(ctrl.level_overrides)
@@ -635,6 +652,8 @@ function apply!(ctrl::DataflowController, cmd::SelectSteps)
         unknown = filter(!in(keys(specs)), steps)
         isempty(unknown) || throw(ArgumentError("not in `$section` of the config: $(join(unknown, ", "))"))
     end
+    outside = filter(!in(pipeline_processors(cfg, ctrl.pipeline)), vcat(cmd.run_steps, cmd.partition_steps))
+    isempty(outside) || throw(ArgumentError("not in pipeline `$(ctrl.pipeline)`: $(join(outside, ", "))"))
     ctrl.session.run_steps = filter(in(cmd.run_steps), run_steps(cfg; enabled_only = false))
     ctrl.session.partition_steps = filter(in(cmd.partition_steps), partition_steps(cfg; enabled_only = false))
     reset_dependency_graph!(ctrl.session)
@@ -865,6 +884,8 @@ function apply!(ctrl::DataflowController, cmd::WriteConfig)
         entry.enabled = name in selected
     end
     props.processing.analysis_runs_only = effective_config(ctrl).analysis_runs_only
+    # a config without the key stays readable by JuLeAna versions without pipelines
+    (ctrl.pipeline !== :full || haskey(props.processing, :pipeline)) && (props.processing.pipeline = string(ctrl.pipeline))
     props.config.runmode = string(effective_config(ctrl).runmode)
     if isnothing(ctrl.processor_log_level)
         delete!(props.config, :processor_log_level)
@@ -960,6 +981,17 @@ function apply!(ctrl::DataflowController, cmd::SelectDataset)
     end
 end
 
+function apply!(ctrl::DataflowController, cmd::SelectPipeline)
+    require_state(ctrl, cmd, :ready)
+    session = ctrl.session
+    members = pipeline_processors(session.config, cmd.pipeline)
+    ctrl.pipeline = cmd.pipeline
+    filter!(in(members), session.run_steps)
+    filter!(in(members), session.partition_steps)
+    reset_dependency_graph!(session)
+    return nothing
+end
+
 """
     JuLeAna.production_log(ctrl::DataflowController)
 
@@ -1017,7 +1049,8 @@ const ControllerSnapshot = @NamedTuple{state::Symbol, outcome::Union{Nothing,Sym
                                        reprocess::Union{Nothing,Bool}, processor_log_level::Union{Nothing,LogLevel},
                                        processor_plot_level::Union{Nothing,Symbol}, analysis_runs_only::Union{Nothing,Bool},
                                        runmode::Union{Nothing,Symbol}, runmode_settings::Union{Nothing,RunmodeSettings},
-                                       check_dependencies::Bool, nworkers::Int, allocations::Vector{AllocationInfo},
+                                       check_dependencies::Bool, pipeline::String, pipelines::Vector{String}, nworkers::Int,
+                                       allocations::Vector{AllocationInfo},
                                        idle_deadline::Union{Nothing,DateTime}}
 
 """
@@ -1035,9 +1068,10 @@ the controller state:
   same runs in every period, or a dict of runs per period where a period without an
   entry keeps all its runs), `run_steps`, `partition_steps` (selected steps in
   processing order);
-- `processors`: one `NamedTuple` per configured processor, run level first and then by
-  rank, with `name`, `level`, `category`, `rank`, `enabled`, `selected`,
-  `dependencies`, `kwargs` (with the overrides applied), `config_kwargs` (as in the
+- `processors`: one `NamedTuple` per processor of the pipeline (see [`SelectPipeline`](@ref)),
+  run level first and then by rank, with `name`, `level`, `category`, `rank`, `enabled`, `selected`,
+  `dependencies` (the nearest processors of the pipeline it waits for, see
+  [`waited_processors`](@ref)), `kwargs` (with the overrides applied), `config_kwargs` (as in the
   config), `accepted` (the keyword arguments the processor function accepts besides the
   ones the dataflow passes itself, `nothing` if it accepts any), `overridden` (names of
   the overridden kwargs, and `:log_level` and `:plot_level` if overridden), `log_level`,
@@ -1045,7 +1079,8 @@ the controller state:
   `config_log_level`, `config_plot_level` (as in the config);
 - `reprocess`, `processor_log_level`, `processor_plot_level`, `analysis_runs_only` and `runmode` (the settings in effect), `runmode_settings`
   (`local_n`, `local_julia_settings`, `slurm_flags` and `slurm_julia_settings` in effect, or
-  `nothing` without a session), `check_dependencies`,
+  `nothing` without a session), `check_dependencies`, `pipeline` (the name of the pipeline),
+  `pipelines` (the names of the pipelines of the config and `full`, empty without a session),
   `nworkers` (workers in the pool), `allocations` (the worker allocations, see
   [`JuLeAna.allocations`](@ref), without their output), `idle_deadline` (UTC time at which
   idle allocations are cancelled, or `nothing`, see [`JuLeAna.idle_deadline`](@ref)).
@@ -1058,8 +1093,10 @@ function snapshot(ctrl::DataflowController)
         else
             cfg = effective_config(ctrl)
             selected = union(session.run_steps, session.partition_steps)
+            members = pipeline_processors(cfg, ctrl.pipeline)
+            waits = waited_processors(processor_graph(cfg), members)
             ProcessorInfo[(; name, spec.level, spec.category, spec.rank, spec.enabled, selected = name in selected,
-                           dependencies = copy(spec.dependencies), kwargs = copy(spec.kwargs),
+                           dependencies = first.(waits[name]), kwargs = copy(spec.kwargs),
                            config_kwargs = copy(processor_spec(session.config, name).kwargs),
                            accepted = accepted_kwargs(ctrl.processors, spec),
                            overridden = sort!(collect(union(keys(get(ctrl.kwarg_overrides, name, Dict{Symbol,Any}())),
@@ -1067,7 +1104,7 @@ function snapshot(ctrl::DataflowController)
                            spec.plot_level, config_log_level = processor_spec(session.config, name).log_level,
                            config_plot_level = processor_spec(session.config, name).plot_level)
                           for name in vcat(run_steps(cfg; enabled_only = false), partition_steps(cfg; enabled_only = false))
-                          for spec in (processor_spec(cfg, name),)]
+                          if name in members for spec in (processor_spec(cfg, name),)]
         end
         runmode_settings = if isnothing(session)
             nothing
@@ -1088,7 +1125,9 @@ function snapshot(ctrl::DataflowController)
                         analysis_runs_only = isnothing(session) ? ctrl.analysis_runs_only :
                                              something(ctrl.analysis_runs_only, session.config.analysis_runs_only),
                         runmode = isnothing(session) ? ctrl.runmode : something(ctrl.runmode, session.config.runmode), runmode_settings,
-                        ctrl.check_dependencies, nworkers = nprocs() > 1 ? nworkers() : 0,
+                        ctrl.check_dependencies, pipeline = isnothing(session) ? "full" : string(ctrl.pipeline),
+                        pipelines = isnothing(session) ? String[] : vcat(sort!(string.(keys(session.config.pipelines))), "full"),
+                        nworkers = nprocs() > 1 ? nworkers() : 0,
                         allocations = allocations(ctrl.workers; output = false),
                         idle_deadline = idle_deadline(ctrl.workers; processing = ctrl.state in (:running, :stopping))))
     end

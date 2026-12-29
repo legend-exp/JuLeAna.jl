@@ -183,7 +183,8 @@ export DataflowSession
 export DataflowController, dispatch!, snapshot, ControllerCommand, LoadSession, ReloadConfig, SelectPeriods, SelectRuns, SelectSteps,
        SetReprocess, SetProcessorLogLevel, SetProcessorPlotLevel, SetAnalysisRunsOnly, SetRunmode, SetRunmodeSettings, SetCheckDependencies,
        SetKwarg, SetStepLevel, ResetKwargs, ResetDependencyGraph, StartProcessing, StopProcessing, WriteConfig, AddWorkers,
-       CancelAllocation, CancelAll, PostponeIdleCancel, EditStartScript, CreateProduction, SelectProduction, SelectDataset
+       CancelAllocation, CancelAll, PostponeIdleCancel, EditStartScript, CreateProduction, SelectProduction, SelectDataset,
+       SelectPipeline
 
 public production_setup_dir, effective_config, save_plot, @debug_plot, @debug_progress, root_exception, @process_step, ProcessStepError,
        Failure, failure, failures, failure_info, failure_variables, @locals, rerun, escape_log_underscores, processing_logger,

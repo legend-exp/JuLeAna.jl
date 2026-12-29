@@ -90,6 +90,7 @@ JuLeAna.display_name
 JuLeAna.RENAMED_PROCESSORS
 JuLeAna.DEFAULT_REPORT_STATUS
 JuLeAna.detector_filter
+JuLeAna.pipeline_processors
 ```
 
 ## Helpers for processors

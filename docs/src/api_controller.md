@@ -45,6 +45,7 @@ EditStartScript
 CreateProduction
 SelectProduction
 SelectDataset
+SelectPipeline
 JuLeAna.check_idle!(::DataflowController)
 ```
 

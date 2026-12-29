@@ -37,6 +37,56 @@ processing:
   analysis_runs_only: false
   only_partitions: false
   only_runs: false
+  pipeline: full
+
+# Processors the interface offers per pipeline; the pipeline `full` offers all of them.
+pipelines:
+  default:
+    - process_daq_energy_calibration_cal
+    - process_peak_split_cal
+    - process_dsp_cal
+    - process_qcs_cal
+    - process_ct_correction_cal
+    - process_energy_calibration_cal
+    - process_aoe_calibration_cut_cal
+    - process_lq_calibration_cut_cal
+    - process_psd_efficiencies_cal
+    - process_peak_split_phy
+    - process_dsp_aux_phy
+    - process_dsp_phy
+    - process_qcs_phy
+    - process_sipm_calibration_phy
+    - process_evt_phy
+    - process_stability_plots_phy
+    - p_process_decay_time_cal
+    - p_process_filter_optimization_cal
+    - p_process_aoe_optimization_cal
+    - p_process_energy_cal
+    - p_process_aoe_calibration_cut_cal
+    - p_process_aoe_cut_cal
+    - p_process_lq_calibration_cut_cal
+    - p_process_psd_efficiencies_cal
+    - p_process_sipm_optimization_phy
+    - p_process_sipm_calibration_phy
+    - p_process_skm_phy
+    - p_process_stability_plots_phy
+  auto:
+    - process_daq_energy_calibration_cal
+    - process_peak_split_cal
+    - process_decay_time_cal
+    - process_filter_optimization_cal
+    - process_dsp_cal
+    - process_qcs_cal
+    - process_ct_correction_cal
+    - process_energy_calibration_cal
+    - process_aoe_calibration_cut_cal
+    - process_lq_calibration_cut_cal
+    - process_dsp_aux_phy
+    - process_dsp_phy
+    - process_qcs_phy
+    - process_sipm_calibration_phy
+    - process_evt_phy
+    - process_stability_plots_phy
 
 processors:
   process_daq_energy_calibration_cal:
