@@ -27,6 +27,8 @@ Test.@testset "ExplicitImports" begin
                                                     :fast_flatten, :set_timelimit, :_fix_vov, :AchatBlue, :BEGeOrange, :CoaxGreen,
                                                     :PPCPurple,
                                                     :add_watermarks!, :parameterplot!, :tottime, :totallocated, :todict, :format_bytes,
+                                                    # Time axes and uncertainties of the stability plots (`overview_plots.jl`).
+                                                    :convert_dim_value, :DimConversions, :uncertainty,
                                                     # ParallelProcessingTools' parser of SLURM flags, which also sizes its own worker
                                                     # command (`worker_start_script`).
                                                     :_get_slurm_taskconf, :_slurm_mem_per_task,
