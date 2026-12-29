@@ -8,6 +8,8 @@ JuLeAna.process_peak_split_cal
 JuLeAna.process_peak_split_phy
 JuLeAna.process_dsp_cal
 JuLeAna.process_dsp_phy
+JuLeAna.process_dsp_auto_cal
+JuLeAna.process_dsp_auto_phy
 JuLeAna.process_dsp_aux_phy
 JuLeAna.process_qcs_cal
 JuLeAna.process_qcs_phy

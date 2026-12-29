@@ -215,8 +215,8 @@ end
         dir = joinpath(dirname(pathof(JuLeAna)), "processors")
         for name in keys(JuLeAna.PROCESSORS)
             source = read(joinpath(dir, "$name.jl"), String)
-            # the peak splitting processors write the report named by `report_name` in `split_peaks`
-            occursin("split_peaks(", source) && (@test occursin(":$name", source); continue)
+            # the peak splitting and the reduced DSP processors write the report named by `report_name` in their shared function
+            occursin(r"split_peaks\(|auto_dsp\(", source) && (@test occursin(":$name", source); continue)
             written = unique(m.captures[1] for m in eachmatch(r"get_[rp]reportfilename\([^,]+,[^,]+,\s*:(\w+)\)", source))
             @test length(written) == 1
             @test JuLeAna.report_name(name) == only(written)
@@ -225,6 +225,8 @@ end
         @test JuLeAna.report_name(:p_process_energy_cal) == "energy"
         @test JuLeAna.report_name(:process_peak_split_cal) == "peak_split"
         @test JuLeAna.report_name(:process_peak_split_phy) == "peak_split_phy"
-        @test occursin("Symbol(report_name(process_name))", read(joinpath(dir, "peak_split.jl"), String))
+        for shared in ("peak_split.jl", "dsp_auto.jl")
+            @test occursin("Symbol(report_name(process_name))", read(joinpath(dir, shared), String))
+        end
     end
 end

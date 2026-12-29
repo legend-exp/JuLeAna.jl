@@ -194,6 +194,23 @@ processors:
       - p_process_aoe_optimization_cal
       - process_aoe_optimization_cal
 
+  process_dsp_auto_cal:
+    detectors: "processable"
+    report_status:
+      on: {warning: failure, failure: failure}
+      ac: {warning: warning, failure: failure}
+      off: {warning: success, failure: warning}
+    enabled: false
+    category: cal
+    log_level: info
+    plot_level: info
+    rank: 6
+    kwargs:
+      reprocess: false
+      timeout: auto
+      use_cache: true
+    dependencies: []
+
   process_qcs_cal:
     detectors: "processable"
     report_status:
@@ -211,6 +228,7 @@ processors:
       use_cache: true
     dependencies:
       - process_dsp_cal
+      - process_dsp_auto_cal
 
   process_ct_correction_cal:
     detectors: "processable && usability == :on"
@@ -376,6 +394,23 @@ processors:
       - process_sipm_optimization_phy
       - p_process_sipm_optimization_phy
 
+  process_dsp_auto_phy:
+    detectors: "processable"
+    report_status:
+      on: {warning: failure, failure: failure}
+      ac: {warning: warning, failure: failure}
+      off: {warning: success, failure: warning}
+    enabled: false
+    category: phy
+    log_level: info
+    plot_level: info
+    rank: 16
+    kwargs:
+      reprocess: false
+      timeout: auto
+      use_cache: true
+    dependencies: []
+
   process_qcs_phy:
     detectors: "processable"
     report_status:
@@ -393,6 +428,8 @@ processors:
       use_cache: true
     dependencies:
       - process_dsp_phy
+      - process_dsp_auto_phy
+      - process_dsp_aux_phy
 
   process_sipm_calibration_phy:
     detectors: "processable"

@@ -38,7 +38,7 @@ using LegendDataManagement.LDMUtils: LDMUtils, create_logtbl, create_metadatatbl
                                      get_plottitle, get_preportfilename, get_rreportfilename, savelfig, writevalidity
 using LegendDataTypes: LegendDataTypes, decode_data, fast_flatten
 using LegendDSP: LegendDSP, DSPConfig, dplms_default_grid, dsp_decay_times, dsp_dplms_optimization, dsp_energy_rtft,
-                 dsp_flt_optimization_prepare, dsp_icpc_compressed, dsp_pmts,
+                 dsp_flt_optimization_prepare, dsp_icpc_auto_compressed, dsp_icpc_compressed, dsp_pmts,
                  dsp_qc_flt_optimization_compressed, dsp_qdrift_flt_optimization, dsp_sipm_compressed,
                  realized_flattop
 using LegendEventAnalysis: LegendEventAnalysis, TimeEvolution, calibrate_all, flag_coincidences, relative,
@@ -145,6 +145,9 @@ include("processors/process_aoe_optimization_cal.jl")
 include("processors/process_ct_correction_cal.jl")
 include("processors/process_daq_energy_calibration_cal.jl")
 include("processors/process_decay_time_cal.jl")
+include("processors/dsp_auto.jl")
+include("processors/process_dsp_auto_cal.jl")
+include("processors/process_dsp_auto_phy.jl")
 include("processors/process_dsp_aux_phy.jl")
 include("processors/process_dsp_cal.jl")
 include("processors/process_dsp_phy.jl")
