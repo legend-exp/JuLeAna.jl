@@ -249,7 +249,17 @@ const STUB_PROCESSORS = Dict{Symbol,Any}(:process_a => process_a, :p_process_b =
         # a config without pipelines offers all processors
         plain = ProcessingConfig(edited(d -> (delete!(d, "pipelines"); delete!(d["processing"], "pipeline"))))
         @test plain.pipeline === :full && isempty(plain.pipelines)
-        @test ProcessingConfig(edited(d -> d["processing"]["pipeline"] = "auto")).pipeline === :auto
+
+        # a named pipeline enables exactly its processors, `full` keeps their `enabled`
+        auto_run = [:process_dsp_auto_cal, :process_qcs_cal, :process_energy_calibration_cal, :process_aoe_calibration_cut_cal,
+                    :process_dsp_aux_phy, :process_dsp_auto_phy, :process_qcs_phy, :process_stability_plots_phy]
+        for cfg in (ProcessingConfig(edited(d -> d["processing"]["pipeline"] = "auto")), ProcessingConfig(base; pipeline = "auto"))
+            @test cfg.pipeline === :auto
+            @test JuLeAna.run_steps(cfg) == auto_run
+            @test JuLeAna.partition_steps(cfg) == [:p_process_stability_plots_phy]
+        end
+        full = ProcessingConfig(base; pipeline = "full")
+        @test JuLeAna.run_steps(full) == JuLeAna.run_steps(shipped) && JuLeAna.partition_steps(full) == JuLeAna.partition_steps(shipped)
 
         @test_throws "names unknown processors: process_missing" ProcessingConfig(edited(d -> push!(d["pipelines"]["auto"],
                                                                                                     "process_missing")))
@@ -258,10 +268,6 @@ const STUB_PROCESSORS = Dict{Symbol,Any}(:process_a => process_a, :p_process_b =
         @test_throws "unknown pipeline `nope`" ProcessingConfig(edited(d -> d["processing"]["pipeline"] = "nope"))
         @test_throws "`pipelines.auto` must be a AbstractVector" ProcessingConfig(edited(d -> d["pipelines"]["auto"] = "process_dsp_cal"))
         @test_throws "`pipelines.auto` must be a list of strings" ProcessingConfig(edited(d -> d["pipelines"]["auto"] = [1]))
-        @test_throws "processors enabled but not in pipeline `auto`: p_process_energy_cal" ProcessingConfig(edited() do d
-                                                                                                                d["processing"]["pipeline"] = "auto"
-                                                                                                                d["p_processors"]["p_process_energy_cal"]["enabled"] = true
-                                                                                                            end)
     end
 
     @testset "constructors" begin

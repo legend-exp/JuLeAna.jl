@@ -89,6 +89,7 @@ session = JuLeAna.setup_session(["-c", "config/processing_config.yaml"])
 | `--dataset`       | Dataset of the run lists in the metadata (`datasets/runlists`) that selects the runs; `default` (every run) when not given |
 | `--runmode`, `--rm` | Run mode, `local` or `slurm`, replacing `config.runmode` |
 | `--ignore_config` | Use only the command line values of the flags above instead of the config |
+| `--pipeline`      | Run the processors of this pipeline of the config (see [`pipelines`](configuration.md)) instead of the enabled ones; replaces `processing.pipeline` |
 | `--log_path`, `-o` | Directory for log files |
 | `--theme`         | Color theme of the interface for this start, such as `night-owl` or `juleana`; see [The interface](@ref) |
 
@@ -153,9 +154,10 @@ the background of the terminal unchanged.
    `datasets/runlists`). Choosing one cancels the worker allocations and reloads the
    session; it is possible while no processing runs. The `Pipeline` line opens the list of the
    pipelines of the config (see `pipelines` in [Configuration](configuration.md); a config without
-   them offers only `full`, which the line notes): the processor
-   panes and the Graph page then show only the processors of the chosen pipeline, selected
-   steps outside it are deselected, and `w` writes the choice to the config. The Dataset pane below shows the runinfo of the
+   them offers only `full`, which the line notes): choosing one selects all its processors and
+   deselects the others, the processor panes and the Graph page then show only the processors of
+   the pipeline, and `w` writes the choice to the config, but not the selection: the `enabled` of
+   the processors stay as they are for `full`. Choosing `full` keeps the selection. The Dataset pane below shows the runinfo of the
    period or run under the cursor of the periods.
 
    `e` on the Run mode row of the Options pane opens the editor of the run mode settings,

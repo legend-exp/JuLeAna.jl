@@ -120,8 +120,10 @@ of the dataset. The other keys are flags:
 
 Three keys are optional:
 
-- **`pipeline`**: the pipeline whose processors the interface offers, `"full"` (the
-  default: all processors) or a name in `pipelines`. Every enabled processor must be in it.
+- **`pipeline`**: `"full"` (the default: the interface offers all processors and the enabled
+  ones run) or a name in `pipelines`: exactly the processors of that pipeline are enabled,
+  whatever their `enabled`, and the interface offers only these. The command line option
+  `--pipeline` replaces it.
 - **`order`**: `"dependencies"` or `"rank"` (the default). With `"dependencies"` the
   `dependencies` of the processors alone decide the order, and processors that do not
   depend on each other run at the same time. With `"rank"` the processors of each level
@@ -141,19 +143,38 @@ Named subsets of the processors, each a list of processor names of either level:
 ```yaml
 pipelines:
   auto:
-    - process_daq_energy_calibration_cal
-    - process_peak_split_cal
+    - process_dsp_auto_cal
+    - process_qcs_cal
     ...
 ```
 
-The Setup page of the interface offers only the processors of the chosen pipeline, and the
-Graph page shows only these, each connected to the nearest processors of the pipeline it
-waits for. Processors outside the pipeline are not run, and those between two processors of
-the pipeline pass on their dependencies as unselected processors do. `full` is the pipeline
-of all processors and cannot be defined here.
+Choosing a pipeline, in `processing.pipeline`, on the Setup page or with `--pipeline`, selects
+all its processors and deselects every other one. The Setup page then offers only the
+processors of the pipeline, and the Graph page shows only these, each connected to the nearest
+processors of the pipeline it waits for. Processors outside the pipeline are not run, and those
+between two processors of the pipeline pass on their dependencies as unselected processors do.
+A processor of the pipeline can be deselected on the Setup page for the session; loading the
+config selects it again, and writing the config leaves every `enabled` as it is. `full` is the
+pipeline of all processors and cannot be defined here.
 
 The config of a data production is a copy of the shipped one; a copy made before
 `pipelines` existed offers only `full` until the section is added to it.
+
+### The pipeline `auto`
+
+The shipped pipeline `auto` shows whether the data taking is stable, without optimizing any
+parameter first. It runs a reduced DSP of the HPGe detectors
+([`JuLeAna.process_dsp_auto_cal`](@ref), [`JuLeAna.process_dsp_auto_phy`](@ref)) with one energy
+(`e_10410`) and one A/E (`a_mwa`), the quality cuts, the energy and A/E calibration of the runs
+and the stability plots. The fixed values are not in the processing config but in the metadata
+overrides (branch `auto-production` of the overrides repository): a pole-zero decay time per
+detector, `e_10410` as the only energy type and `aoe_mwa` as the only A/E type, the quality cuts
+without the filters that are not computed, and `group_by: period`, with which the stability plots
+of a period need no partitions. Without these overrides the DSP fails for lack of decay times,
+and the quality cuts and calibrations for lack of the columns that are not computed.
+
+For a regular update, `juleana --no-tui --pipeline auto -p <period> -r <new runs>` processes the new
+runs and remakes the plots of the period from all runs on disk.
 
 ## `processors` and `p_processors`
 

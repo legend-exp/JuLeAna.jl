@@ -167,6 +167,8 @@ end
         args = JuLeAna.parse_commandline(["-c", processing_config, "-p", "2", "13", "-p", "3", "-r", "6", "-o", log_path, "--or"])
         @test args["dataset"] == "default"
         @test JuLeAna.parse_commandline(["-c", processing_config, "--dataset", "valid"])["dataset"] == "valid"
+        @test isnothing(args["pipeline"])
+        @test JuLeAna.parse_commandline(["-c", processing_config, "--pipeline", "auto"])["pipeline"] == "auto"
         bad_args = JuLeAna.parse_commandline(["-c", processing_config, "--dataset", "no_such_dataset"])
         withenv("LEGEND_DATA_CONFIG" => nothing) do
             @test_throws "dataset no_such_dataset is not in the metadata datasets/runlists" JuLeAna.setup_processing(bad_args)

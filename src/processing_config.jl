@@ -187,8 +187,9 @@ Fields:
 - `item_timeout_minimum_minutes::Float64`: the shortest such item timeout, in minutes.
 - `processors::Dict{Symbol,ProcessorSpec}`: run-level processors.
 - `p_processors::Dict{Symbol,ProcessorSpec}`: partition-level processors.
-- `pipeline::Symbol`: the pipeline whose processors the interface offers; `:full` offers all
-  (see [`JuLeAna.pipeline_processors`](@ref)).
+- `pipeline::Symbol`: the selected pipeline. A name in `pipelines` enables exactly the processors of that pipeline and
+  the interface offers only these; `:full` offers all and keeps their `enabled` flags (see
+  [`JuLeAna.pipeline_processors`](@ref)).
 - `pipelines::Dict{Symbol,Vector{Symbol}}`: named subsets of the processors.
 
 Besides the positional constructor and the config-file constructors documented below,
@@ -210,8 +211,8 @@ an entry or holds anything but `:png` and `:jls`, `local_n < 1`, `max_parallel_s
 both `only_runs` and `only_partitions` are set, a table key differs from
 its spec's name or level, a name appears in both tables, a dependency names an unknown
 processor, the dependencies form a cycle (see [`processor_graph`](@ref)), `pipelines` defines
-`full` or a pipeline that lists no or an unknown processor, `pipeline` is neither `:full` nor
-a key of `pipelines`, or an enabled processor is not in `pipeline`.
+`full` or a pipeline that lists no or an unknown processor, or `pipeline` is neither `:full` nor
+a key of `pipelines`.
 
 See [`run_steps`](@ref), [`partition_steps`](@ref) and [`check_processor_kwargs`](@ref).
 """
@@ -253,6 +254,9 @@ struct ProcessingConfig
                               worker_restart_delay_seconds, worker_heartbeat_timeout_minutes, item_time_estimate,
                               item_time_minimum_items, item_timeout_factor, item_timeout_minimum_minutes, processors, p_processors,
                               pipeline, pipelines)
+        if haskey(pipelines, pipeline)
+            processors, p_processors = enable_only(processors, pipelines[pipeline]), enable_only(p_processors, pipelines[pipeline])
+        end
         cfg = new(runmode, submit_jobs, local_n, local_julia_settings, slurm_flags, slurm_julia_settings, slurm_worker_memory,
                   env_variables,
                   periods, runs, analysis_runs_only, only_partitions, only_runs, max_parallel_steps, log_path, log_level,
@@ -322,10 +326,8 @@ struct ProcessingConfig
             isempty(unknown) ||
                 throw(ArgumentError("processing_config: key `pipelines.$name` names unknown processors: $(join(unknown, ", "))"))
         end
-        members = pipeline_processors(cfg)
-        outside = sort!([s.name for specs in (cfg.processors, cfg.p_processors) for s in values(specs) if s.enabled && !(s.name in members)])
-        isempty(outside) ||
-            throw(ArgumentError("processing_config: processors enabled but not in pipeline `$(cfg.pipeline)`: $(join(outside, ", "))"))
+        # throws if `pipeline` names no pipeline
+        pipeline_processors(cfg)
         return cfg
     end
 end
@@ -471,6 +473,13 @@ function rank_order_dependencies(specs::AbstractDict{Symbol,ProcessorSpec})
     return out
 end
 
+# Copy of the processor table `specs` (one level) in which exactly the processors in `names` are enabled.
+function enable_only(specs::AbstractDict{Symbol,ProcessorSpec}, names)
+    return Dict{Symbol,ProcessorSpec}(name => ProcessorSpec(s.name, s.level, name in names, s.category, s.rank, s.dependencies, s.kwargs,
+                                                            s.error_plots, s.log_level, s.plot_level, s.detectors, s.report_status)
+                                      for (name, s) in specs)
+end
+
 # The log level named by `section[key]`; `path` is the key path of `section`.
 function _log_level(section::AbstractDict, key::Symbol, path::AbstractString)
     level = _typed(section, key, AbstractString, path)
@@ -542,7 +551,8 @@ The config must contain exactly these keys; a missing or unknown key throws an
 - `processing`: `periods` and `runs` (each `"all"` or a list), `analysis_runs_only`,
   `only_partitions`, `only_runs` (all `Bool`), and optionally `order` (`"rank"`, the
   default, or `"dependencies"`), `max_parallel_steps` (an `Int`, default 0: no limit) and
-  `pipeline` (`"full"`, the default, or a name in `pipelines`)
+  `pipeline` (`"full"`, the default, or a name in `pipelines`, which enables exactly the
+  processors of that pipeline, whatever their `enabled`)
 - optionally `pipelines`: a table of pipeline name to the list of its processor names
 - `processors`, `p_processors`: tables of processor name to
   `{enabled::Bool, category ("cal" or "phy"), rank::Int, kwargs, dependencies,
@@ -576,6 +586,7 @@ Overrides:
 - `periods`, `runs`: lists of period and run numbers that replace the config
   selection. `periods` without `runs` selects all runs of those periods; `runs`
   without `periods` is an error.
+- `pipeline`: replaces `processing.pipeline` when not `nothing`.
 - `reprocess = true` sets the `reprocess` keyword of every processor to `true`.
 - `log_path` is stored as given.
 
@@ -606,8 +617,8 @@ julia> string.(cfg.periods)
 function ProcessingConfig(dict::AbstractDict; runmode::Union{Nothing,AbstractString,Symbol} = nothing,
                           submit_jobs::Union{Nothing,Bool} = nothing, periods = nothing, runs = nothing,
                           analysis_runs_only::Union{Nothing,Bool} = nothing, only_partitions::Union{Nothing,Bool} = nothing,
-                          only_runs::Union{Nothing,Bool} = nothing, ignore_config::Bool = false, reprocess::Bool = false,
-                          log_path::AbstractString = "")
+                          only_runs::Union{Nothing,Bool} = nothing, pipeline::Union{Nothing,AbstractString} = nothing,
+                          ignore_config::Bool = false, reprocess::Bool = false, log_path::AbstractString = "")
     d = _symbolkeys(dict)
     _check_keys(d, (:config, :processing, :processors, :p_processors), ""; optional = (:pipelines,))
     config = _typed(d, :config, AbstractDict, "")
@@ -691,8 +702,9 @@ function ProcessingConfig(dict::AbstractDict; runmode::Union{Nothing,AbstractStr
                             haskey(config, :item_timeout_factor) ? _typed(config, :item_timeout_factor, Real, "config.") : 2,
                             haskey(config, :item_timeout_minimum_minutes) ? _typed(config, :item_timeout_minimum_minutes, Real, "config.") :
                             5, processors, p_processors,
-                            Symbol(haskey(processing, :pipeline) ? _typed(processing, :pipeline, AbstractString, "processing.") : "full"),
-                            pipelines)
+                            Symbol(something(pipeline,
+                                             haskey(processing, :pipeline) ? _typed(processing, :pipeline, AbstractString, "processing.") :
+                                             "full")), pipelines)
 end
 
 function ProcessingConfig(filename::AbstractString; kwargs...)

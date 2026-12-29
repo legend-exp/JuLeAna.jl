@@ -265,7 +265,8 @@ StopProcessing(; force::Bool = false) = StopProcessing(force)
 
 Write the processing config file of the session to `path` with the current settings of
 the session: the kwarg overrides are applied to the processor entries, every processor
-is `enabled` exactly when it is selected, and `processing.analysis_runs_only` is the
+is `enabled` exactly when it is selected (with a named pipeline, which selects its processors
+itself, `enabled` is left as it is), and `processing.analysis_runs_only` is the
 setting in effect. Without `path`, the file is `processing_config.yaml` in the
 [`JuLeAna.production_config_dir`](@ref), which is created if needed. An existing file
 at the path is first copied to `path * ".bak"`. The file is written as YAML. The written file becomes the config file of the session, which
@@ -350,10 +351,11 @@ end
 """
     SelectPipeline(pipeline::Symbol)
 
-Offer only the processors of the pipeline `pipeline` of the config, `:full` for all (see
-[`JuLeAna.pipeline_processors`](@ref)): [`snapshot`](@ref) lists only these, and selected
-steps outside the pipeline are deselected. Loading a session or reloading the config sets
-the pipeline of the config. Possible while no processing runs.
+Select all processors of the pipeline `pipeline` of the config and offer only these: every
+other step is deselected and [`snapshot`](@ref) lists only the processors of the pipeline
+(see [`JuLeAna.pipeline_processors`](@ref)). `:full` offers all processors and keeps the
+selected steps. Loading a session or reloading the config sets the pipeline of the config.
+Possible while no processing runs.
 """
 struct SelectPipeline <: ControllerCommand
     pipeline::Symbol
@@ -529,7 +531,7 @@ end
 
 Return the session's [`ProcessingConfig`](@ref) with the kwarg overrides of the
 controller merged into the processor kwargs, its level overrides (see
-[`SetStepLevel`](@ref)) applied to the processors, and its `analysis_runs_only`, `runmode` and
+[`SetStepLevel`](@ref)) applied to the processors, and its pipeline, `analysis_runs_only`, `runmode` and
 run mode settings (see [`SetRunmodeSettings`](@ref)) applied.
 """
 function effective_config(ctrl::DataflowController)
@@ -544,7 +546,7 @@ function effective_config(ctrl::DataflowController)
                             cfg.worker_heartbeat_timeout_minutes, cfg.item_time_estimate, cfg.item_time_minimum_items,
                             cfg.item_timeout_factor,
                             cfg.item_timeout_minimum_minutes, with_overrides(cfg.processors, ctrl.kwarg_overrides, ctrl.level_overrides),
-                            with_overrides(cfg.p_processors, ctrl.kwarg_overrides, ctrl.level_overrides), cfg.pipeline, cfg.pipelines)
+                            with_overrides(cfg.p_processors, ctrl.kwarg_overrides, ctrl.level_overrides), ctrl.pipeline, cfg.pipelines)
 end
 
 function processor_spec(cfg::ProcessingConfig, step::Symbol)
@@ -878,10 +880,12 @@ function apply!(ctrl::DataflowController, cmd::WriteConfig)
         haskey(levels, :log_level) && (entry.log_level = only(name for (name, level) in LOG_LEVELS if level == levels[:log_level]))
         haskey(levels, :plot_level) && (entry.plot_level = string(levels[:plot_level]))
     end
-    selected = union(session.run_steps, session.partition_steps)
-    for section in (:processors, :p_processors), (name, entry) in props[section]
+    if ctrl.pipeline === :full
+        selected = union(session.run_steps, session.partition_steps)
+        for section in (:processors, :p_processors), (name, entry) in props[section]
 
-        entry.enabled = name in selected
+            entry.enabled = name in selected
+        end
     end
     props.processing.analysis_runs_only = effective_config(ctrl).analysis_runs_only
     # a config without the key stays readable by JuLeAna versions without pipelines
@@ -984,10 +988,12 @@ end
 function apply!(ctrl::DataflowController, cmd::SelectPipeline)
     require_state(ctrl, cmd, :ready)
     session = ctrl.session
-    members = pipeline_processors(session.config, cmd.pipeline)
+    # throws for an unknown name before anything is changed
+    pipeline_processors(session.config, cmd.pipeline)
     ctrl.pipeline = cmd.pipeline
-    filter!(in(members), session.run_steps)
-    filter!(in(members), session.partition_steps)
+    if cmd.pipeline !== :full
+        session.run_steps, session.partition_steps = selected_steps(effective_config(ctrl))
+    end
     reset_dependency_graph!(session)
     return nothing
 end

@@ -520,16 +520,24 @@ waituntil(cond; timeout = 60) = timedwait(cond, timeout; pollint = 0.05) === :ok
         dispatch!(ctrl, SelectPipeline(:short))
         snap = snapshot(ctrl)
         # the processors of the pipeline wait for each other through the processors outside it,
-        # and selected steps outside it are deselected
+        # and exactly the processors of the pipeline are selected
         @test snap.pipeline == "short"
         @test [(p.name, p.dependencies) for p in snap.processors] == [(energy, Symbol[]), (aoe, [energy])]
         @test snap.run_steps == [energy] && snap.partition_steps == [aoe]
+        dispatch!(ctrl, SelectSteps(Symbol[], [aoe]))
+        dispatch!(ctrl, SelectPipeline(:full))
+        @test isempty(snapshot(ctrl).run_steps) && snapshot(ctrl).partition_steps == [aoe]
+        dispatch!(ctrl, SelectPipeline(:short))
+        @test snapshot(ctrl).run_steps == [energy] && snapshot(ctrl).partition_steps == [aoe]
         @test_throws "not in pipeline `short`: process_dsp_cal" dispatch!(ctrl, SelectSteps([energy, dsp], Symbol[]))
         @test_throws "unknown pipeline `nope`" dispatch!(ctrl, SelectPipeline(:nope))
         @test snapshot(ctrl).pipeline == "short"
         written = joinpath(mktempdir(), "processing_config.yaml")
+        source = readlprops(ctrl.args["config"])
         dispatch!(ctrl, WriteConfig(written))
-        @test readlprops(written).processing.pipeline == "short"
+        config = readlprops(written)
+        # the selection of a named pipeline is not written, so that `full` keeps the enabled processors
+        @test config.processing.pipeline == "short" && config.processors == source.processors && config.p_processors == source.p_processors
     end
 
     @testset "worker commands" begin

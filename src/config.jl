@@ -22,6 +22,8 @@ Options (see `juleana --help` for the full text):
 - `--runmode`, `--rm`: `local` or `slurm`, replacing the config's run mode.
 - `--dataset`: name of the dataset in the metadata `datasets/runlists` that selects the runs;
   `"default"` when not given.
+- `--pipeline`: name of a pipeline of the config, whose processors are run instead of the enabled ones;
+  `nothing` when not given.
 - `--log_path`, `-o`: log directory; `""` when not given.
 - `--theme`: name of the color theme of the interface; `nothing` when not given.
 - Flags, `false` when not given: `--no-tui`, `--new-production`, `--refresh-master-reports`, `--reprocess`, `--only_runs` (`--or`),
@@ -57,6 +59,9 @@ function parse_commandline(args::AbstractVector{<:AbstractString})
         help = "plot level of the processors, overriding `config.processor_plot_level` and each processor's `plot_level`: info or debug"
         arg_type = String
         range_tester = in(string.(PLOT_LEVEL_VALUES))
+        "--pipeline"
+        help = "run the processors of this pipeline of the config (`pipelines`) instead of the enabled ones, overriding `processing.pipeline`"
+        arg_type = String
         "--only_runs", "--or"
         help = "process only period and runs ignoring partitions"
         dest_name = "only_runs"
@@ -314,8 +319,8 @@ function setup_processing(parsed_args::AbstractDict)
     periods, runs = parse_period_runs(parsed_args["periods"], parsed_args["runs"])
     cli = (; runmode = parsed_args["runmode"], submit_jobs = parsed_args["submit_jobs"],
            analysis_runs_only = parsed_args["analysis_runs_only"], only_partitions = parsed_args["only_partitions"],
-           only_runs = parsed_args["only_runs"], ignore_config = parsed_args["ignore_config"], reprocess = parsed_args["reprocess"],
-           periods, runs = runs isa AbstractDict ? nothing : runs)
+           only_runs = parsed_args["only_runs"], pipeline = parsed_args["pipeline"], ignore_config = parsed_args["ignore_config"],
+           reprocess = parsed_args["reprocess"], periods, runs = runs isa AbstractDict ? nothing : runs)
     # the command line level takes precedence over `config.processor_log_level`
     isnothing(parsed_args["processor_log_level"]) || (config_dict.config.processor_log_level = parsed_args["processor_log_level"])
     # the command line level takes precedence over `config.processor_plot_level`

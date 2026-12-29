@@ -39,7 +39,8 @@ processing:
   only_runs: false
   pipeline: full
 
-# Processors the interface offers per pipeline; the pipeline `full` offers all of them.
+# Named sets of processors. Selecting one in `processing.pipeline`, in the interface or with `--pipeline` runs exactly its
+# processors, whatever their `enabled`; the pipeline `full` offers all processors and runs the enabled ones.
 pipelines:
   default:
     - process_daq_energy_calibration_cal
@@ -70,23 +71,17 @@ pipelines:
     - p_process_sipm_calibration_phy
     - p_process_skm_phy
     - p_process_stability_plots_phy
+  # Data stability without optimized parameters; needs the fixed values of the metadata overrides branch `auto-production`
   auto:
-    - process_daq_energy_calibration_cal
-    - process_peak_split_cal
-    - process_decay_time_cal
-    - process_filter_optimization_cal
-    - process_dsp_cal
+    - process_dsp_auto_cal
     - process_qcs_cal
-    - process_ct_correction_cal
     - process_energy_calibration_cal
     - process_aoe_calibration_cut_cal
-    - process_lq_calibration_cut_cal
     - process_dsp_aux_phy
-    - process_dsp_phy
+    - process_dsp_auto_phy
     - process_qcs_phy
-    - process_sipm_calibration_phy
-    - process_evt_phy
     - process_stability_plots_phy
+    - p_process_stability_plots_phy
 
 processors:
   process_daq_energy_calibration_cal:
