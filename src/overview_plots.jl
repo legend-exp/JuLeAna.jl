@@ -272,6 +272,28 @@ function rate_in_data(times::AbstractVector, all_times::AbstractVector, Δt)
 end
 
 """
+    stability_by_period(stability_config)::Bool
+
+Whether [`p_process_stability_plots_phy`](@ref) takes all runs of the period as one group (`group_by: period` in the
+`stability_plots` section `stability_config` of the QC config) instead of the partitions (`partition`, the default).
+"""
+function stability_by_period(stability_config)
+    group_by = get(stability_config, :group_by, "partition")
+    group_by in ("partition", "period") ||
+        throw(ArgumentError("stability_plots.group_by \"$group_by\" in the QC config: only partition and period exist"))
+    return group_by == "period"
+end
+
+# Names of the detectors with output in the first `jlqcs` file of a `phy` run; none if a file of the run's `jldsp`, `jlqcs`
+# or `jlaux` tier is missing or if every filekey of the run is ignored when it is read.
+function detectors_with_output(l200::LegendData, period::DataPeriod, run::DataRun)
+    filekeys = run_filekeys(l200, period, run, :phy)
+    all(in(bad_filekeys(l200)), filekeys) && return String[]
+    all(isfile(l200.tier[tier, fk]) for fk in filekeys, tier in (:jldsp, :jlqcs, :jlaux)) || return String[]
+    return lh5open(data -> stored_detectors(data, "jlqcs"), l200.tier[:jlqcs, first(filekeys)])
+end
+
+"""
     detector_order(chinfo_rows)
 
 Permutation that orders channel-info rows by string and position, the detector order of the overview figures.
@@ -282,7 +304,7 @@ detector_order(chinfo_rows) = sortperm([(row.detstring, row.position) for row in
     stability_cal_parameters(processing_config, l200::LegendData, period::DataPeriod, rinfo_cal, stability_config)
 
 Values of the period overview of [`p_process_stability_plots_phy`](@ref) per detector (rows, ordered by string and
-position, the detectors of its `detectors` selection in any run) and analysis `cal` run (columns, the rows of
+position, the detectors of its `detectors` selection in any run) and `cal` run (columns, the rows of
 `rinfo_cal`): usability, cal partition, the Tl-208 FEP position (ADC) and FWHM at `Qbb` (keV) of `e_type`, the DEP and
 SEP survival-fraction pulls (run − partition) / σ run, and the A/E μ and σ at `Qbb` on the A/E scale before the per-run
 normalization (the run calibration divides A/E by that run's mode, which would hide a drift between runs), with their
@@ -292,8 +314,10 @@ warning where the configuration does not fit. `stability_config` is the `stabili
 returned `settings` hold its optional keys with their defaults. `without_values` lists per cell the
 [`STABILITY_CAL_PROCESSORS`](@ref) that should have given values but did not: only for usability `on` and a detector in
 the `detectors` selection of the processor, for the PSD survival fractions also in that of the A/E calibration, and for
-their partition values only in a run that belongs to a cal partition of the detector. Each run's `rpars.psd` and
-`rpars.aoe` are read once, each detector-partition file of `ppars.psd` once.
+their partition values only in a run that belongs to a cal partition of the detector. A processor outside the selected
+pipeline (see [`JuLeAna.pipeline_processors`](@ref)) should give none. With [`stability_by_period`](@ref), the partition of
+every cell is `period` and no partition values are read. Each run's `rpars.psd` and `rpars.aoe` are read once, each
+detector-partition file of `ppars.psd` once.
 """
 function stability_cal_parameters(processing_config, l200::LegendData, period::DataPeriod, rinfo_cal, stability_config)
     haskey(stability_config, :e_type) || throw(ArgumentError("No stability_plots.e_type in the QC config"))
@@ -305,6 +329,8 @@ function stability_cal_parameters(processing_config, l200::LegendData, period::D
     cells = Dict{Tuple{Symbol,Int},NamedTuple}()
     chinfo_rows = Dict{Symbol,NamedTuple}()
     ppars_psd = Dict{Tuple{Symbol,String},PropDict}()
+    by_period = stability_by_period(stability_config)
+    in_pipeline = map(in(pipeline_processors(processing_config)), STABILITY_CAL_PROCESSORS)
     for (j, ri) in enumerate(rinfo_cal)
         filekey = ri.cal.startkey
         chinfo = channelinfo(l200, filekey; system = :geds) |> detector_filter(processing_config, :p_process_stability_plots_phy)
@@ -331,7 +357,7 @@ function stability_cal_parameters(processing_config, l200::LegendData, period::D
             end
 
             run_psd = get(rpsd, det, PropDict())
-            part_psd = if ismissing(c.partition)
+            part_psd = if by_period || ismissing(c.partition)
                 PropDict()
             else
                 get!(ppars_psd, (det, string(c.partition))) do
@@ -374,10 +400,10 @@ function stability_cal_parameters(processing_config, l200::LegendData, period::D
             has_values = (isfinite(fep) && isfinite(fwhm), isfinite(aoe_μ) && isfinite(aoe_σ),
                           all(sf -> isfinite(mvalue(sf)) && Measurements.uncertainty(sf) > 0, sf_run), all(isfinite ∘ mvalue, sf_part))
             in_ecal, in_aoe, in_psd, in_ppsd = map(s -> c.usability == :on && det in s, selected)
-            expected = (in_ecal, in_aoe, in_psd && in_aoe, in_ppsd && in_aoe && !ismissing(c.partition))
+            expected = in_pipeline .&& (in_ecal, in_aoe, in_psd && in_aoe, in_ppsd && in_aoe && !by_period && !ismissing(c.partition))
             without_values = Symbol[STABILITY_CAL_PROCESSORS[k] for k in eachindex(expected) if expected[k] && !has_values[k]]
-            cells[(det, j)] = (; c.usability, c.partition, fep, fwhm, dep_pull, sep_pull, aoe_μ, aoe_σ, aoe_μ_err, aoe_σ_err,
-                               without_values)
+            cells[(det, j)] = (; c.usability, partition = by_period ? period : c.partition, fep, fwhm, dep_pull, sep_pull, aoe_μ, aoe_σ,
+                               aoe_μ_err, aoe_σ_err, without_values)
         end
     end
     dets = collect(keys(chinfo_rows))

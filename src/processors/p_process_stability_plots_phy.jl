@@ -9,6 +9,12 @@ The plots are the same as in `process_stability_plots_phy`, but the data of all 
 detector's partition are shown together. Each plot is made and logged separately; a failing
 plot does not stop the others.
 
+With `group_by: period` in the `stability_plots` section of the QC config, no partitions are used: each detector is
+processed once with all runs of `period` that have output, analysis runs or not, and "partition" below means the period.
+Runs without output (a file of the `jldsp`, `jlqcs` or `jlaux` tier missing, for `cal` runs no `rpars.ecal` file) are left
+out, and a `phy` run without the detector in its first `jlqcs` file is left out for that detector; the report lists both.
+No PSD survival fractions are shown, as they are compared with a partition value.
+
 Plot groups (keyword `plot_groups`, see [`STABILITY_PLOT_GROUPS`](@ref)):
 - `data_cleaning`: `stability_gain_stability` per detector and partition, `stability_qc_acceptance` and, at the debug
   plot level, the per-detector plots of the raw quantities (`stability_time_vs_*`, `stability_e10410_hist`,
@@ -57,8 +63,8 @@ given them (see [`stability_cal_parameters`](@ref)) is a warning in the report, 
   `puls_detector` (the pulser channel, e.g. `PULS01ANA`) and `puls_e_type` (the `jlaux` field
   of the pulser energy, e.g. `e_10410`), `e_type` (energy type of the FEP and FWHM), `max_deviation_fwhm` (the band
   of the gain plot as a fraction of the FWHM at `Qbb`); optional `aoe_type` (default
-  `aoe_mwa`), `psd_cut` (default `lq_ds`), `max_fep_deviation_pct` (default 0.05), `max_psd_pull` (default 3) and
-  `max_aoe_drift` (default 0.75).
+  `aoe_mwa`), `psd_cut` (default `lq_ds`), `max_fep_deviation_pct` (default 0.05), `max_psd_pull` (default 3),
+  `max_aoe_drift` (default 0.75) and `group_by` (`partition`, the default, or `period`), read at the first `phy` run.
 - Per analysis `cal` run of the period: `l200.par.rpars.ecal[period, run]`, `rpars.aoe[period, run]` and
   `rpars.psd[period, run]`, the partition values `l200.par.ppars.psd[det, part]` of each detector's cal partition, the
   PSD config (`psd_classifiers`, `aoe.e_type`) and the cal partitions of `channelinfo`. A missing parameter leaves a gap
@@ -82,7 +88,7 @@ given them (see [`stability_cal_parameters`](@ref)) is a warning in the report, 
   saved in the folder of channel `geds` and partition `<period>` (`pplt/geds/<period>/<category>/<plot>`), the
   per-detector ones with the detector in the file name.
 - Partition report `stability_plots_phy`, with the overview plots, the detectors without calibration values (warning), the
-  figures not made for lack of values, and the flagged detector-runs.
+  figures not made for lack of values, the runs left out with `group_by: period`, and the flagged detector-runs.
 
 No parameters are written.
 
@@ -104,15 +110,28 @@ function p_process_stability_plots_phy(processing_config, l200::LegendData, peri
         throw(ArgumentError("plot_groups $plot_groups: only $(join(STABILITY_PLOT_GROUPS, ", ")) exist"))
     data_cleaning, partitioning = :data_cleaning in plot_groups, :partitioning in plot_groups
 
-    rinfo = runinfo(l200, period) |> filterby(@pf $phy.is_analysis_run)
+    rinfo = filter(ri -> !ismissing(ri.phy.startkey), runinfo(l200, period))
+    isempty(rinfo) && throw(ArgumentError("no phy runs in $period"))
+    by_period = stability_by_period(dataprod_config(l200).qc(first(rinfo).phy.startkey).stability_plots)
+    by_period || (rinfo = rinfo |> filterby(@pf $phy.is_analysis_run))
     @info "Loaded run info with $(length(rinfo)) runs"
 
     filekey = first(rinfo).phy.startkey
     @info "Found filekey $filekey"
 
-    chinfo_unfolded = channelinfo(l200, period, :phy; system = :geds, explode_partitions = true) |>
-                      detector_filter(processing_config, :p_process_stability_plots_phy)
+    # the name under which the figures of the whole period are saved, in place of a partition
+    period_part = Symbol(string(period))
+    chinfo_unfolded = if by_period
+        chinfo = channelinfo(l200, period, :phy; system = :geds, only_analysis_runs = false)
+        Table(chinfo; partition = fill(period_part, length(chinfo)))
+    else
+        channelinfo(l200, period, :phy; system = :geds, explode_partitions = true)
+    end |> detector_filter(processing_config, :p_process_stability_plots_phy)
     @info "Loaded channel info with $(length(chinfo_unfolded)) detector-partitions"
+
+    # without partitions: the detectors with output in each phy run
+    run_detectors = by_period && data_cleaning ? Dict(ri.run => detectors_with_output(l200, period, ri.run) for ri in rinfo) :
+                    Dict{DataRun,Vector{String}}()
 
     if reprocess
         @info "Reprocess all detectors"
@@ -133,7 +152,8 @@ function p_process_stability_plots_phy(processing_config, l200::LegendData, peri
 
         @info "Processing detector $det ($ch) in partition $part"
 
-        partinfo_det = partitioninfo(l200, det, part)
+        partinfo_det = by_period ? filter(ri -> string(det) in run_detectors[ri.run], rinfo) : partitioninfo(l200, det, part)
+        isempty(partinfo_det) && throw(ArgumentError("no phy run of $part has output of $det"))
         filekey_det = first(getproperty(partinfo_det, :phy)).startkey
         # the runs with phy data, as `read_ldata` selects them from a run table, so that the per-run reads line up
         runs_det = filter(ri -> !isempty(only(runinfo(l200, (ri.period, ri.run, :phy))).keys), partinfo_det)
@@ -329,8 +349,13 @@ function p_process_stability_plots_phy(processing_config, l200::LegendData, peri
     no_values_log = NamedTuple{(:Detector, :Status, STABILITY_CAL_PROCESSORS...),
                                Tuple{Symbol,ProcessStatus,fill(String, length(STABILITY_CAL_PROCESSORS))...}}[]
     not_made = Symbol[]
-    rinfo_cal = runinfo(l200, period) |> filterby(@pf $cal.is_analysis_run)
-    period_part = Symbol(string(period))
+    rinfo_cal, cal_without_output = if by_period
+        cal_runs = filter(ri -> !ismissing(ri.cal.startkey), runinfo(l200, period))
+        has_ecal(ri) = isfile(joinpath(data_path(l200.par.rpars.ecal), string(period), "$(ri.run).yaml"))
+        filter(has_ecal, cal_runs), filter(!has_ecal, cal_runs).run
+    else
+        runinfo(l200, period) |> filterby(@pf $cal.is_analysis_run), DataRun[]
+    end
     # All period figures go to the `geds` folder of the period (the layout of LegendDataManagement for channel `geds` and
     # partition `<period>`); a per-detector figure has its detector in the file name.
     function run_overview_plot(make_plot::Function, plot_name::Symbol, ch = :geds; filekey = first(rinfo_cal).cal.startkey)
@@ -365,7 +390,8 @@ function p_process_stability_plots_phy(processing_config, l200::LegendData, peri
         run_overview_plot(:stability_qc_acceptance; filekey) do
             return plot_detector_heatmap(hcat(pulser_acc, forced_acc), acc_dets, [acc_chinfo[d].detstring for d in acc_dets];
                                          xticks = (1:2nr, vcat(run_labels, run_labels)), xticklabelrotation = π / 4, xlabel = "Run",
-                                         xseparators = [nr + 0.5], top_xticks = ([(nr + 1) / 2, nr + (nr + 1) / 2], ["Pulser events", "Forced triggers"]),
+                                         xseparators = [nr + 0.5],
+                                         top_xticks = ([(nr + 1) / 2, nr + (nr + 1) / 2], ["Pulser events", "Forced triggers"]),
                                          colormap = :viridis, colorrange = (96.5, 100.0), colorbarlabel = "QC acceptance (%)",
                                          title = get_plottitle(filekey, period_part, :geds, "QC Acceptance"))
         end
@@ -374,7 +400,8 @@ function p_process_stability_plots_phy(processing_config, l200::LegendData, peri
     cal_pars = try
         @process_step "cal run parameters" begin
             if partitioning
-                isempty(rinfo_cal) && throw(ArgumentError("no analysis cal runs in $period"))
+                isempty(rinfo_cal) &&
+                    throw(ArgumentError("no $(by_period ? "cal runs with energy calibration" : "analysis cal runs") in $period"))
                 stability_cal_parameters(processing_config, l200, period, rinfo_cal, dataprod_config(l200).qc(filekey).stability_plots)
             end
         end
@@ -410,6 +437,7 @@ function p_process_stability_plots_phy(processing_config, l200::LegendData, peri
         borders = [[j - 0.5
                     for j in 2:nr if !ismissing(partition[i, j]) && !ismissing(partition[i, j-1]) && partition[i, j] != partition[i, j-1]]
                    for i in 1:nd]
+        group_name = by_period ? "period" : "partition"
         same_partition(i) = [findall(j -> isequal(partition[i, j], p), 1:nr) for p in unique(skipmissing(partition[i, :]))]
         flag!(M, plot_name, threshold) = append!(flags,
                                                  [(Detector = dets[i], Run = run_names[j], Plot = plot_name, Value = M[i, j])
@@ -425,7 +453,7 @@ function p_process_stability_plots_phy(processing_config, l200::LegendData, peri
         overview_plot_with_values(:stability_fep_position, fep_rel) do
             return plot_detector_lines(fep_rel, dets, strings; run_axis..., borders, ac, ylims = (-0.2, 0.2),
                                        limits = [-settings.max_fep_deviation_pct, settings.max_fep_deviation_pct],
-                                       ylabel = "Tl-208 FEP − partition median (%)", title = title("FEP Position"))
+                                       ylabel = "Tl-208 FEP − $group_name median (%)", title = title("FEP Position"))
         end
         overview_plot_with_values(:stability_fwhm_qbb, fwhm) do
             return plot_detector_lines(fwhm, dets, strings; run_axis..., borders, ac, ylims = (1.5, 6.0), ylabel = "FWHM at Qββ (keV)",
@@ -480,7 +508,7 @@ function p_process_stability_plots_phy(processing_config, l200::LegendData, peri
                              title = get_plottitle(first(rinfo_cal).cal.startkey, period_part, dets[i], "A/E Stability"))
             axσ = Makie.Axis(fig[1, 2]; ylabel = "A/E σ at Qββ (before per-run normalization)", axis_kwargs...)
             axf = Makie.Axis(fig[2, 1]; ylabel = "|μ − μ previous| / σ", xlabel = "Cal run", axis_kwargs...)
-            axs = Makie.Axis(fig[2, 2]; ylabel = "(μ − μ first) / ⟨σ⟩ partition", xlabel = "Cal run", axis_kwargs...)
+            axs = Makie.Axis(fig[2, 2]; ylabel = "(μ − μ first) / ⟨σ⟩ $group_name", xlabel = "Cal run", axis_kwargs...)
             groups = filter(!isempty, same_partition(i))
             shades = ((:grey, 0.15), (LegendMakie.BEGeOrange, 0.12), (LegendMakie.AchatBlue, 0.10))
             for ax in (axμ, axσ, axf, axs), (k, g) in enumerate(groups)
@@ -501,7 +529,7 @@ function p_process_stability_plots_phy(processing_config, l200::LegendData, peri
                 Makie.band!(axσ, [first(g) - 0.5, last(g) + 0.5], fill(σ_mean - 3σ_mean_err, 2), fill(σ_mean + 3σ_mean_err, 2);
                             color = (:black, 0.12))
                 Makie.lines!(axσ, [first(g) - 0.5, last(g) + 0.5], fill(σ_mean, 2); color = :black, linewidth = 2,
-                             label = "Partition mean ± 3 err")
+                             label = "$(uppercasefirst(group_name)) mean ± 3 err")
             end
             Makie.errorbars!(axσ, x, aoe_σ[i, :], aoe_σ_err[i, :]; color = LegendMakie.BEGeOrange)
             Makie.scatterlines!(axσ, x, aoe_σ[i, :]; color = LegendMakie.BEGeOrange, linestyle = :dash, markersize = 7, label = "σ")
@@ -548,6 +576,16 @@ function p_process_stability_plots_phy(processing_config, l200::LegendData, peri
         lreport!(report, "# Detectors without calibration values")
         lreport!(report, isempty(no_values_log) ? "None" : StructArray(no_values_log))
         isempty(not_made) || lreport!(report, "Figures not made, no values: $(join(string.("`", not_made, "`"), ", "))")
+    end
+    if by_period
+        left_out = [(Run = run, Category = :cal, Detectors = "all") for run in cal_without_output]
+        for run in sort!(collect(keys(run_detectors)))
+            missing_dets = setdiff(string.(chinfo_unfolded.detector), run_detectors[run])
+            isempty(missing_dets) ||
+                push!(left_out, (Run = run, Category = :phy, Detectors = isempty(run_detectors[run]) ? "all" : join(missing_dets, ", ")))
+        end
+        lreport!(report, "# Runs left out, no output")
+        lreport!(report, isempty(left_out) ? "None" : StructArray(left_out))
     end
     lreport!(report, "# Flagged detector-runs")
     lreport!(report, isempty(flags) ? "None" : StructArray(flags))
