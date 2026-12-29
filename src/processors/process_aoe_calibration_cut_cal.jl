@@ -5,8 +5,9 @@
 Calibrate A/E and generate the A/E cuts for the HPGe detectors (`geds`) of one `cal` run.
 
 For each detector with `usability == :on` and `low_aoe_status` of `:valid` or `:present`, the A/E of every type listed
-in `aoe_funcs` is normalized and the Compton bands (`compton_bands`) are fitted. The fitted mean and width are
-described with energy-dependent correction functions, optionally refined by a combined fit (`use_combined_fit`).
+in `aoe_types`, with its expression in `aoe_funcs`, is normalized and the Compton bands (`compton_bands`) are fitted.
+The fitted mean and width are described with energy-dependent correction functions, optionally refined by a combined
+fit (`use_combined_fit`).
 If `apply_ctc` is set, a charge trapping correction against the effective drift time (`qdrift_expression`) follows.
 For each classifier in `aoe_classifiers`, the low A/E cut is searched on the DEP, the high cut is set from
 `sigma_high_sided`, and survival fractions are computed for the configured peaks and the Qbb window with the low cut
@@ -16,7 +17,7 @@ alone and with both cuts (`ds`).
 - First `cal` filekey of the run.
 - `l200.par.rpars.ecal[period, run]`: the calibration function of the energy type `e_type`.
 - `jlqcs` tier (single pulse, non-pulser events) and `jldsp` tier of the `cal` run.
-- `dataprod_config(l200).psd(filekey).aoe`, `default` merged with the detector section: `e_type`, `aoe_funcs`,
+- `dataprod_config(l200).psd(filekey).aoe`, `default` merged with the detector section: `e_type`, `aoe_types`, `aoe_funcs`,
   `aoe_classifiers`, `compton_bands`, `compton_window`, `p_value`, `use_combined_fit`, `apply_ctc`,
   `qdrift_expression`, `sigma_high_sided`, the DEP cut search settings (`dep`, `dep_window`,
   `dep_cut_search_interval`, `dep_bin_width_window`, `dep_cut_search_rtol`, `dep_cut_search_maxiters`,
@@ -99,7 +100,7 @@ function process_aoe_calibration_cut_cal(processing_config, l200::LegendData, pe
         compton_window = aoe_config_det.compton_window
         p_value_cut = aoe_config_det.p_value # what is this? p values threshold 
         e_type = Symbol(aoe_config_det.e_type)
-        aoe_types = collect(keys(aoe_config_det.aoe_funcs))
+        aoe_types = Symbol.(aoe_config_det.aoe_types)
         aoe_funcs = aoe_config_det.aoe_funcs
         qdrift_expression = aoe_config_det.qdrift_expression
 
@@ -142,7 +143,7 @@ function process_aoe_calibration_cut_cal(processing_config, l200::LegendData, pe
             if !all([haskey(processed_dict, aoe_type) for aoe_type in aoe_types]) ||
                !all([haskey(processed_dict, aoe_classifier) for aoe_classifier in aoe_classifiers])
                 hit_cal = read_hit_cal(l200, det, [(period, run)], [e_type],
-                                       vcat(collect(values(aoe_funcs)), aoe_config_det.apply_ctc ? [qdrift_expression] : []))
+                                       vcat([aoe_funcs[t] for t in aoe_types], aoe_config_det.apply_ctc ? [qdrift_expression] : []))
                 e_cal = collect(getproperty(hit_cal, e_type))
                 e_unit = unit(eltype(e_cal))
                 e_cal, hit_cal, e_unit
